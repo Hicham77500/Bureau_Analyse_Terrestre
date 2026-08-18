@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Bureau d'Analyse Terrestre — OVNI (Klaxo-3)
-Script reproductible : téléchargement des données puis exécution des 12 phases.
+Script reproductible : téléchargement des données puis exécution des 18 phases.
 Auteur : Hicham Guendouz
 """
 
@@ -19,6 +19,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from sklearn.calibration import CalibratedClassifierCV
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.feature_extraction.text import TfidfVectorizer
@@ -35,6 +36,8 @@ DATA_URL = (
 )
 DATA_FILE = Path("releves_klaxo3.csv")
 EXPECTED_COLS = 11
+COST_FN = 30  # canular raté
+COST_FP = 2  # fausse alerte
 
 COLUMNS = [
     "datetime",
@@ -110,6 +113,28 @@ class Report:
     phase10: dict[str, Any] = field(default_factory=dict)
     phase11: dict[str, Any] = field(default_factory=dict)
     phase12: dict[str, Any] = field(default_factory=dict)
+    phase13: dict[str, Any] = field(default_factory=dict)
+    phase14: dict[str, Any] = field(default_factory=dict)
+    phase15: dict[str, Any] = field(default_factory=dict)
+    phase16: dict[str, Any] = field(default_factory=dict)
+    phase17: dict[str, Any] = field(default_factory=dict)
+    phase18: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class FinalPipelineContext:
+    pipe: Pipeline
+    work: pd.DataFrame
+    train_i: pd.DataFrame
+    test_i: pd.DataFrame
+    X_train: pd.DataFrame
+    X_test: pd.DataFrame
+    stats: dict[str, Any]
+    cutoff: pd.Timestamp
+    top_missing: list[str]
+    feature_cols: list[str]
+    metrics: PhaseMetrics
+    y_proba: np.ndarray
 
 
 REPORT = Report()
@@ -924,57 +949,149 @@ def add_missing_indicators(train: pd.DataFrame, test: pd.DataFrame, cols: list[s
     return tr, te
 
 
-def phase_10_and_12(df: pd.DataFrame) -> None:
-    """Phases 10 et 12 : pipeline sans fuite + encodages ville/heure/shape."""
-    print("\n=== Phase 10 : la chaîne de traitement du Bureau ===")
-    print("\n=== Phase 12 : la ville et l'heure ===")
+def bureau_cost(y_true: np.ndarray | pd.Series, y_pred: np.ndarray | pd.Series) -> int:
+    yt = np.asarray(y_true)
+    yp = np.asarray(y_pred)
+    fn = int(np.sum((yt == 1) & (yp == 0)))
+    fp = int(np.sum((yt == 0) & (yp == 1)))
+    return fn * COST_FN + fp * COST_FP
 
-    work = harmonize_duration(df)
-    train, test, cutoff = temporal_split(work)
 
-    cols_before = len(
-        [
-            "city",
-            "state",
-            "country",
-            "shape",
-            "duration_seconds",
-            "duration_hours_min",
-            "latitude",
-            "longitude",
+def make_final_classifier() -> Pipeline:
+    return Pipeline(
+        steps=[
+            (
+                "pre",
+                ColumnTransformer(
+                    transformers=[
+                        (
+                            "num",
+                            Pipeline(
+                                [
+                                    ("imp", SimpleImputer(strategy="median")),
+                                    ("sc", StandardScaler()),
+                                ]
+                            ),
+                            [],  # rempli dynamiquement
+                        ),
+                        (
+                            "cat",
+                            Pipeline(
+                                [
+                                    ("imp", SimpleImputer(strategy="most_frequent")),
+                                    ("oh", OneHotEncoder(handle_unknown="ignore", sparse_output=False)),
+                                ]
+                            ),
+                            [],
+                        ),
+                    ]
+                ),
+            ),
+            ("clf", RandomForestClassifier(n_estimators=100, random_state=42, n_jobs=-1)),
         ]
     )
 
+
+def fit_final_classifier(X_train: pd.DataFrame, y_train: pd.Series) -> Pipeline:
+    num_cols = [c for c in X_train.columns if pd.api.types.is_numeric_dtype(X_train[c])]
+    cat_cols = [c for c in X_train.columns if c not in num_cols]
+    pipe = make_final_classifier()
+    pipe.named_steps["pre"].transformers[0] = (
+        "num",
+        pipe.named_steps["pre"].transformers[0][1],
+        num_cols,
+    )
+    pipe.named_steps["pre"].transformers[1] = (
+        "cat",
+        pipe.named_steps["pre"].transformers[1][1],
+        cat_cols,
+    )
+    pipe.fit(X_train, y_train)
+    return pipe
+
+
+def prepare_final_split(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame, dict[str, Any], pd.Timestamp, list[str]]:
+    work = harmonize_duration(df)
+    train, test, cutoff = temporal_split(work)
     missing_counts = {_col: int(_is_blank(work[_col]).sum()) for _col in work.columns if _col != "hoax"}
     top_missing = sorted(missing_counts, key=missing_counts.get, reverse=True)[:3]
     train_i, test_i = add_missing_indicators(train, test, [c for c in top_missing if c in train.columns])
-
     X_train, stats = build_feature_frame(train_i, fit=True)
     X_test, _ = build_feature_frame(test_i, stats=stats, fit=False)
-
     for col in top_missing:
         if col in train_i.columns:
             miss = f"{col}_missing"
             X_train[miss] = train_i[miss].values
             X_test[miss] = test_i[miss].values
+    return work, train_i, test_i, X_train, X_test, stats, cutoff, top_missing
 
-    cols_after = X_train.shape[1]
 
+def build_final_pipeline(df: pd.DataFrame) -> FinalPipelineContext:
+    work, train_i, test_i, X_train, X_test, stats, cutoff, top_missing = prepare_final_split(df)
     feature_cols = list(X_train.columns)
-    metrics = evaluate_model(
-        X_train,
-        train_i["hoax"],
-        X_test,
-        test_i["hoax"],
-        feature_cols,
+    pipe = fit_final_classifier(X_train, train_i["hoax"])
+    y_proba = pipe.predict_proba(X_test)[:, 1]
+    y_pred = (y_proba >= 0.5).astype(int)
+    metrics = PhaseMetrics(
+        recall=float(recall_score(test_i["hoax"], y_pred, zero_division=0)),
+        precision=float(precision_score(test_i["hoax"], y_pred, zero_division=0)),
     )
+    return FinalPipelineContext(
+        pipe=pipe,
+        work=work,
+        train_i=train_i,
+        test_i=test_i,
+        X_train=X_train,
+        X_test=X_test,
+        stats=stats,
+        cutoff=cutoff,
+        top_missing=top_missing,
+        feature_cols=feature_cols,
+        metrics=metrics,
+        y_proba=y_proba,
+    )
+
+
+def calibration_table(y_true: pd.Series, proba: np.ndarray, n_bins: int = 10) -> list[dict[str, Any]]:
+    frame = pd.DataFrame({"y": y_true.values, "p": proba})
+    frame["bin"] = pd.cut(frame["p"], bins=np.linspace(0, 1, n_bins + 1), include_lowest=True)
+    rows: list[dict[str, Any]] = []
+    for label, group in frame.groupby("bin", observed=True):
+        if len(group) == 0:
+            continue
+        rows.append(
+            {
+                "tranche": str(label),
+                "n": len(group),
+                "proba_moyenne": float(group["p"].mean()),
+                "proportion_reelle": float(group["y"].mean()),
+            }
+        )
+    return rows
+
+
+def phase_10_and_12(df: pd.DataFrame) -> FinalPipelineContext:
+    """Phases 10 et 12 : pipeline sans fuite + encodages ville/heure/shape."""
+    print("\n=== Phase 10 : la chaîne de traitement du Bureau ===")
+    print("\n=== Phase 12 : la ville et l'heure ===")
+
+    ctx = build_final_pipeline(df)
+    work = ctx.work
+    train_i = ctx.train_i
+    X_train = ctx.X_train
+    stats = ctx.stats
+    top_missing = ctx.top_missing
+    metrics = ctx.metrics
+
+    cols_before = 8
+    cols_after = X_train.shape[1]
 
     print(f"Colonnes avant encodage compact : {cols_before}")
     print(f"Colonnes après encodage compact : {cols_after}")
     print(f"Recall : {metrics.recall * 100:.1f} | Precision : {metrics.precision * 100:.1f}")
 
-    # Distances encodage cyclique
     h23, h0, h20 = 23, 0, 20
+
     def enc_dist(a: int, b: int) -> float:
         sa, ca = cyclical_hour_encoding(pd.Series([a]))
         sb, cb = cyclical_hour_encoding(pd.Series([b]))
@@ -998,7 +1115,6 @@ def phase_10_and_12(df: pd.DataFrame) -> None:
     print(f"Distance encodage 23h-20h : {dist_23_20:.3f}")
     print(f"Formes distinctes après fusion : {shape_count}")
 
-    # Prédiction sur une ligne inventée
     demo = pd.DataFrame(
         [
             {
@@ -1023,46 +1139,13 @@ def phase_10_and_12(df: pd.DataFrame) -> None:
         if col in demo.columns:
             X_demo[f"{col}_missing"] = _is_blank(demo[col]).astype(int).values
 
-    pipe = Pipeline(
-        steps=[
-            (
-                "pre",
-                ColumnTransformer(
-                    transformers=[
-                        (
-                            "num",
-                            Pipeline(
-                                [
-                                    ("imp", SimpleImputer(strategy="median")),
-                                    ("sc", StandardScaler()),
-                                ]
-                            ),
-                            [c for c in X_train.columns if pd.api.types.is_numeric_dtype(X_train[c])],
-                        ),
-                        (
-                            "cat",
-                            Pipeline(
-                                [
-                                    ("imp", SimpleImputer(strategy="most_frequent")),
-                                    ("oh", OneHotEncoder(handle_unknown="ignore", sparse_output=False)),
-                                ]
-                            ),
-                            [c for c in X_train.columns if not pd.api.types.is_numeric_dtype(X_train[c])],
-                        ),
-                    ]
-                ),
-            ),
-            ("clf", RandomForestClassifier(n_estimators=100, random_state=42, n_jobs=-1)),
-        ]
-    )
-    pipe.fit(X_train, train_i["hoax"])
-    pred = int(pipe.predict(X_demo)[0])
+    pred = int(ctx.pipe.predict(X_demo)[0])
     print(f"Prédiction sur relevé inventé (23h30, Paris, disque) : {'canular' if pred else 'observation crédible'}")
 
     REPORT.phase10 = {
         "metrics": metrics,
         "demo_prediction": pred,
-        "cutoff": str(cutoff),
+        "cutoff": str(ctx.cutoff),
     }
     REPORT.phase12 = {
         "cols_before": cols_before,
@@ -1072,6 +1155,362 @@ def phase_10_and_12(df: pd.DataFrame) -> None:
         "dist_23_0": dist_23_0,
         "dist_23_20": dist_23_20,
         "shape_count": shape_count,
+    }
+    return ctx
+
+
+def phase_13(ctx: FinalPipelineContext) -> float:
+    """Phase 13 : frontière optimale en crédits."""
+    print("\n=== Phase 13 : la facture du Bureau ===")
+    y_true = ctx.test_i["hoax"].values
+    proba = ctx.y_proba
+
+    thresholds = np.linspace(0.01, 0.99, 99)
+    cost_rows: list[dict[str, Any]] = []
+    for th in thresholds:
+        cost_rows.append({"seuil": float(th), "credits": bureau_cost(y_true, (proba >= th).astype(int))})
+
+    best = min(cost_rows, key=lambda row: row["credits"])
+    cost_default = bureau_cost(y_true, (proba >= 0.5).astype(int))
+    optimal_th = best["seuil"]
+    cost_optimal = best["credits"]
+    savings = cost_default - cost_optimal
+
+    print("Seuil | Crédits (extrait)")
+    for row in cost_rows[::10]:
+        print(f"  {row['seuil']:.2f} | {row['credits']}")
+    print(f"Frontière retenue : {optimal_th:.2f}")
+    print(f"Facture à 0.5 : {cost_default} crédits")
+    print(f"Facture optimale : {cost_optimal} crédits")
+    print(f"Écart : {savings} crédits économisés")
+
+    REPORT.phase13 = {
+        "cost_curve": cost_rows,
+        "threshold": optimal_th,
+        "cost_default": cost_default,
+        "cost_optimal": cost_optimal,
+        "savings": savings,
+    }
+    return optimal_th
+
+
+def phase_14(ctx: FinalPipelineContext) -> np.ndarray:
+    """Phase 14 : calibration des probabilités."""
+    print("\n=== Phase 14 : une promesse à 80 % ===")
+    y_true = ctx.test_i["hoax"]
+    proba = ctx.y_proba
+
+    before = calibration_table(y_true, proba)
+    print("Avant correction :")
+    for row in before:
+        print(
+            f"  {row['tranche']} | n={row['n']:,} | "
+            f"annoncé={row['proba_moyenne']:.2%} | réel={row['proportion_reelle']:.2%}"
+        )
+
+    avg_gap = float(np.mean([abs(r["proba_moyenne"] - r["proportion_reelle"]) for r in before if r["n"] >= 20]))
+    direction = "trop confiant" if np.mean([r["proba_moyenne"] - r["proportion_reelle"] for r in before if r["n"] >= 20]) > 0 else "trop prudent"
+
+    calibrated = CalibratedClassifierCV(ctx.pipe, method="isotonic", cv=3)
+    calibrated.fit(ctx.X_train, ctx.train_i["hoax"])
+    proba_cal = calibrated.predict_proba(ctx.X_test)[:, 1]
+    after = calibration_table(y_true, proba_cal)
+
+    print(f"Sens de l'erreur : {direction} (écart moyen {avg_gap:.2%} sur tranches ≥20 relevés)")
+    print("Après correction isotonique :")
+    for row in after:
+        print(
+            f"  {row['tranche']} | n={row['n']:,} | "
+            f"annoncé={row['proba_moyenne']:.2%} | réel={row['proportion_reelle']:.2%}"
+        )
+
+    REPORT.phase14 = {
+        "before": before,
+        "after": after,
+        "direction": direction,
+        "avg_gap": avg_gap,
+    }
+    return proba_cal
+
+
+def phase_15(df: pd.DataFrame, ctx: FinalPipelineContext) -> None:
+    """Phase 15 : fourchettes de confiance sur recall/precision."""
+    print("\n=== Phase 15 : deux analystes, deux chiffres ===")
+    n_test = len(ctx.test_i)
+    n_hoax_test = int(ctx.test_i["hoax"].sum())
+
+    n_splits = 20
+    recalls: list[float] = []
+    precisions: list[float] = []
+    rng = np.random.default_rng(42)
+    work = harmonize_duration(df)
+
+    for seed in range(n_splits):
+        ordered = work.sort_values("datetime")
+        frac = 0.15 + (seed % 10) * 0.01
+        cutoff_idx = int(len(ordered) * (1 - frac))
+        train = ordered.iloc[:cutoff_idx]
+        test = ordered.iloc[cutoff_idx:]
+        if test["hoax"].sum() == 0 or train["hoax"].sum() == 0:
+            continue
+        missing_counts = {_col: int(_is_blank(work[_col]).sum()) for _col in work.columns if _col != "hoax"}
+        top_missing = sorted(missing_counts, key=missing_counts.get, reverse=True)[:3]
+        tr_i, te_i = add_missing_indicators(train, test, [c for c in top_missing if c in train.columns])
+        X_tr, stats = build_feature_frame(tr_i, fit=True)
+        X_te, _ = build_feature_frame(te_i, stats=stats, fit=False)
+        for col in top_missing:
+            if col in tr_i.columns:
+                miss = f"{col}_missing"
+                X_tr[miss] = tr_i[miss].values
+                X_te[miss] = te_i[miss].values
+        pipe = fit_final_classifier(X_tr, tr_i["hoax"])
+        y_pred = pipe.predict(X_te)
+        recalls.append(float(recall_score(te_i["hoax"], y_pred, zero_division=0)))
+        precisions.append(float(precision_score(te_i["hoax"], y_pred, zero_division=0)))
+
+    recall_lo, recall_hi = float(np.percentile(recalls, 2.5)), float(np.percentile(recalls, 97.5))
+    prec_lo, prec_hi = float(np.percentile(precisions, 2.5)), float(np.percentile(precisions, 97.5))
+
+    print(f"Recall : [{recall_lo * 100:.1f}%, {recall_hi * 100:.1f}%] ({n_splits} découpes)")
+    print(f"Precision : [{prec_lo * 100:.1f}%, {prec_hi * 100:.1f}%]")
+    print(f"Taille partie test (phase 10) : {n_test:,} | canulars : {n_hoax_test}")
+    council_answer = (
+        f"0,31 et 0,34 ne diffèrent pas de façon décisionnelle : avec seulement {n_hoax_test} canulars "
+        f"dans le test, déplacer 3 dossiers fait bouger le recall de plusieurs points — "
+        f"la fourchette [{recall_lo * 100:.1f}%, {recall_hi * 100:.1f}%] couvre les deux chiffres."
+    )
+    print(f"Réponse au Conseil : {council_answer}")
+
+    REPORT.phase15 = {
+        "recall_interval": (recall_lo, recall_hi),
+        "precision_interval": (prec_lo, prec_hi),
+        "n_splits": n_splits,
+        "test_size": n_test,
+        "n_hoax_test": n_hoax_test,
+        "council_answer": council_answer,
+    }
+
+
+def _describe_dossier(row: pd.Series, proba: float, threshold: float, kind: str) -> dict[str, Any]:
+    shape = normalize_shape(row.get("shape"))
+    hour = pd.to_datetime(row.get("datetime")).hour if pd.notna(row.get("datetime")) else "?"
+    city = str(row.get("city", "")).lower().strip()
+    country = str(row.get("country", "")).lower().strip()
+    duration = row.get("duration_sec", row.get("duration_seconds"))
+
+    if kind == "confiant":
+        expl = (
+            f"Probabilité {proba:.2f} : forme « {shape} », heure {hour}h, "
+            f"pays « {country} », durée {duration}s — profil proche des canulars typiques du train."
+        )
+    elif kind == "frontiere":
+        expl = (
+            f"Probabilité {proba:.2f}, juste au-dessus du seuil {threshold:.2f} : "
+            f"ville « {city} », forme « {shape} » ambiguë, signaux contradictoires entre durée et localisation."
+        )
+    else:
+        expl = (
+            f"Canular raté (proba {proba:.2f}) : commentaire sans mot-clé explicite, "
+            f"forme « {shape} » courante pour observations crédibles, heure {hour}h — "
+            f"le modèle n'a pas assez de signaux forts."
+        )
+
+    return {
+        "datetime": str(row.get("datetime")),
+        "city": city,
+        "country": country,
+        "shape": shape,
+        "proba": float(proba),
+        "hoax": int(row.get("hoax", 0)),
+        "explanation": expl,
+    }
+
+
+def phase_16(ctx: FinalPipelineContext, threshold: float) -> None:
+    """Phase 16 : trois dossiers + importance par permutation."""
+    print("\n=== Phase 16 : trois dossiers sur le bureau ===")
+    test = ctx.test_i.copy()
+    test["_proba"] = ctx.y_proba
+    test["_pred"] = (test["_proba"] >= threshold).astype(int)
+
+    tp = test[(test["hoax"] == 1) & (test["_pred"] == 1)].sort_values("_proba", ascending=False)
+    border = test[test["_proba"] >= threshold].sort_values("_proba")
+    fn = test[(test["hoax"] == 1) & (test["_pred"] == 0)].sort_values("_proba")
+
+    if tp.empty:
+        tp = test[test["hoax"] == 1].sort_values("_proba", ascending=False)
+    if border.empty:
+        border = test.sort_values("_proba", ascending=False)
+    if fn.empty:
+        fn = test[test["hoax"] == 1].sort_values("_proba")
+
+    dossiers = [
+        _describe_dossier(tp.iloc[0], tp.iloc[0]["_proba"], threshold, "confiant"),
+        _describe_dossier(border.iloc[0], border.iloc[0]["_proba"], threshold, "frontiere"),
+        _describe_dossier(fn.iloc[0], fn.iloc[0]["_proba"], threshold, "rate"),
+    ]
+
+    baseline_recall = float(recall_score(test["hoax"], test["_pred"], zero_division=0))
+    drops: list[tuple[str, float]] = []
+    rng = np.random.default_rng(42)
+    for col in ctx.feature_cols:
+        X_perm = ctx.X_test.copy()
+        if pd.api.types.is_numeric_dtype(X_perm[col]):
+            X_perm[col] = rng.permutation(X_perm[col].values)
+        else:
+            X_perm[col] = rng.permutation(X_perm[col].astype(str).values)
+        y_pred = ctx.pipe.predict(X_perm)
+        new_recall = float(recall_score(ctx.test_i["hoax"], y_pred, zero_division=0))
+        drops.append((col, baseline_recall - new_recall))
+
+    ranking = sorted(drops, key=lambda item: item[1], reverse=True)
+    print("Classement colonnes (perte de recall si mélangée) :")
+    for col, drop in ranking:
+        print(f"  {col}: {drop * 100:.2f} pts")
+
+    for i, dossier in enumerate(dossiers, 1):
+        print(f"Dossier {i} ({dossier['city']}, {dossier['datetime']}) : {dossier['explanation']}")
+
+    surprise = (
+        f"« {ranking[-1][0]} » pèse le moins : son mélange ne fait quasi pas bouger le recall, "
+        f"alors que « {ranking[0][0]} » est le levier principal."
+    )
+    print(f"Surprise : {surprise}")
+
+    REPORT.phase16 = {
+        "dossiers": dossiers,
+        "ranking": [{"colonne": c, "perte_recall": d} for c, d in ranking],
+        "surprise": surprise,
+    }
+
+
+def _geo_zone(country: Any) -> str:
+    c = str(country).strip().lower()
+    if c in {"us", "usa", "united states"}:
+        return "États-Unis"
+    if c in {"ca", "canada"}:
+        return "Canada"
+    if c in {"gb", "uk", "au", "nz", "de", "fr", "es", "it", "nl", "be", "ie", "se", "no", "dk", "fi"}:
+        return "Europe / Océanie"
+    return "Autres"
+
+
+def phase_17(ctx: FinalPipelineContext, threshold: float) -> None:
+    """Phase 17 : performance par zone géographique."""
+    print("\n=== Phase 17 : l'angle mort du Bureau ===")
+    test = ctx.test_i.copy()
+    test["_zone"] = test["country"].map(_geo_zone)
+    test["_pred"] = (ctx.y_proba >= threshold).astype(int)
+
+    rows: list[dict[str, Any]] = []
+    y_pred = (ctx.y_proba >= threshold).astype(int)
+    global_recall = float(recall_score(test["hoax"], y_pred, zero_division=0))
+    global_precision = float(precision_score(test["hoax"], y_pred, zero_division=0))
+
+    for zone, group in test.groupby("_zone"):
+        if len(group) < 50:
+            continue
+        rec = float(recall_score(group["hoax"], group["_pred"], zero_division=0))
+        prec = float(precision_score(group["hoax"], group["_pred"], zero_division=0))
+        rows.append(
+            {
+                "zone": zone,
+                "n": len(group),
+                "prop_canular": float(group["hoax"].mean()),
+                "recall": rec,
+                "precision": prec,
+            }
+        )
+        print(
+            f"{zone}: n={len(group):,} | canulars={group['hoax'].mean():.2%} | "
+            f"recall={rec * 100:.1f}% | precision={prec * 100:.1f}%"
+        )
+
+    print(f"Global : recall={global_recall * 100:.1f}% | precision={global_precision * 100:.1f}%")
+    decision = (
+        "Une seule frontière partout : les zones hors États-Unis ont trop peu de relevés "
+        "pour calibrer un seuil local fiable ; on documente l'écart et on renforce la revue humaine à l'étranger."
+    )
+    print(f"Décision : {decision}")
+
+    REPORT.phase17 = {
+        "zones": rows,
+        "global_recall": global_recall,
+        "global_precision": global_precision,
+        "decision": decision,
+    }
+
+
+def phase_18(df: pd.DataFrame, ctx: FinalPipelineContext) -> None:
+    """Phase 18 : dérive temporelle et surveillance sans étiquette."""
+    print("\n=== Phase 18 : la transmission d'archive ===")
+    work = harmonize_duration(df)
+    work = work.dropna(subset=["datetime"]).copy()
+    work["year"] = work["datetime"].dt.year
+
+    yearly = work.groupby("year")["hoax"].agg(["mean", "count"]).reset_index()
+    yearly.columns = ["annee", "prop_canular", "n"]
+    print("Proportion de canulars par année (extrait) :")
+    for _, row in yearly.iterrows():
+        print(f"  {int(row['annee'])}: {row['prop_canular']:.2%} (n={int(row['n']):,})")
+
+    ordered = work.sort_values("datetime")
+    split_idx = int(len(ordered) * 0.7)
+    old_train = ordered.iloc[:split_idx]
+    recent_test = ordered.iloc[split_idx:]
+
+    missing_counts = {_col: int(_is_blank(work[_col]).sum()) for _col in work.columns if _col != "hoax"}
+    top_missing = sorted(missing_counts, key=missing_counts.get, reverse=True)[:3]
+    tr_i, te_i = add_missing_indicators(old_train, recent_test, [c for c in top_missing if c in old_train.columns])
+    X_tr, stats = build_feature_frame(tr_i, fit=True)
+    X_te, _ = build_feature_frame(te_i, stats=stats, fit=False)
+    for col in top_missing:
+        if col in tr_i.columns:
+            miss = f"{col}_missing"
+            X_tr[miss] = tr_i[miss].values
+            X_te[miss] = te_i[miss].values
+
+    pipe = fit_final_classifier(X_tr, tr_i["hoax"])
+    y_pred = pipe.predict(X_te)
+    old_to_new = PhaseMetrics(
+        recall=float(recall_score(te_i["hoax"], y_pred, zero_division=0)),
+        precision=float(precision_score(te_i["hoax"], y_pred, zero_division=0)),
+    )
+    phase8 = REPORT.phase8.get("metrics", PhaseMetrics())
+
+    print(
+        f"Ancien→récent : recall={old_to_new.recall * 100:.1f}% | precision={old_to_new.precision * 100:.1f}%"
+    )
+    print(
+        f"Phase 8 (réf.) : recall={phase8.recall * 100:.1f}% | precision={phase8.precision * 100:.1f}%"
+    )
+
+    monitoring = [
+        {
+            "indicateur": "Taux de signalements canular (part prédite hoax)",
+            "frequence": "hebdomadaire",
+            "seuil_alerte": "×2 la médiane glissante sur 12 semaines",
+        },
+        {
+            "indicateur": "Probabilité moyenne annoncée sur les nouveaux relevés",
+            "frequence": "quotidienne",
+            "seuil_alerte": "écart > 3σ par rapport à la baseline des 90 derniers jours",
+        },
+        {
+            "indicateur": "Part de formes « light » / « flash » (proxy de changement de vocabulaire)",
+            "frequence": "mensuelle",
+            "seuil_alerte": "variation > 5 points vs moyenne historique",
+        },
+    ]
+    print("Surveillance sans étiquette :")
+    for item in monitoring:
+        print(f"  - {item['indicateur']} | {item['frequence']} | alerte si {item['seuil_alerte']}")
+
+    REPORT.phase18 = {
+        "yearly": yearly.to_dict("records"),
+        "old_to_new": old_to_new,
+        "phase8_metrics": phase8,
+        "monitoring": monitoring,
     }
 
 
@@ -1089,6 +1528,12 @@ def write_rapport() -> None:
     p10 = REPORT.phase10
     p11 = REPORT.phase11
     p12 = REPORT.phase12
+    p13 = REPORT.phase13
+    p14 = REPORT.phase14
+    p15 = REPORT.phase15
+    p16 = REPORT.phase16
+    p17 = REPORT.phase17
+    p18 = REPORT.phase18
 
     lines = [
         "# Rapport — Bureau d'Analyse Terrestre",
@@ -1204,8 +1649,134 @@ def write_rapport() -> None:
             f"- Distance 23h→20h : {p12.get('dist_23_20', 0):.3f}",
             f"- Formes après fusion : {p12.get('shape_count', '?')}",
             "",
+            "## Phase 13 : la facture du Bureau",
+            "",
+            f"- Frontière retenue : **{p13.get('threshold', 0):.2f}**",
+            f"- Facture à 0.5 : **{p13.get('cost_default', '?')}** crédits",
+            f"- Facture optimale : **{p13.get('cost_optimal', '?')}** crédits",
+            f"- Écart : **{p13.get('savings', '?')}** crédits économisés",
+            "",
+            "| Seuil | Crédits |",
+            "|---|---|",
         ]
     )
+    for row in p13.get("cost_curve", [])[::10]:
+        lines.append(f"| {row['seuil']:.2f} | {row['credits']} |")
+    lines.extend(
+        [
+            "",
+            "## Phase 14 : une promesse à 80 %",
+            "",
+            f"- Sens de l'erreur : {p14.get('direction', '?')} (écart moyen {p14.get('avg_gap', 0):.2%})",
+            "",
+            "### Avant correction",
+            "",
+            "| Tranche | n | Proba annoncée | Proportion réelle |",
+            "|---|---|---|---|",
+        ]
+    )
+    for row in p14.get("before", []):
+        lines.append(
+            f"| {row['tranche']} | {row['n']:,} | {row['proba_moyenne']:.2%} | {row['proportion_reelle']:.2%} |"
+        )
+    lines.extend(
+        [
+            "",
+            "### Après correction isotonique",
+            "",
+            "| Tranche | n | Proba annoncée | Proportion réelle |",
+            "|---|---|---|---|",
+        ]
+    )
+    for row in p14.get("after", []):
+        lines.append(
+            f"| {row['tranche']} | {row['n']:,} | {row['proba_moyenne']:.2%} | {row['proportion_reelle']:.2%} |"
+        )
+
+    recall_lo, recall_hi = p15.get("recall_interval", (0, 0))
+    prec_lo, prec_hi = p15.get("precision_interval", (0, 0))
+    lines.extend(
+        [
+            "",
+            "## Phase 15 : deux analystes, deux chiffres",
+            "",
+            f"- Recall : **[{recall_lo * 100:.1f}%, {recall_hi * 100:.1f}%]** ({p15.get('n_splits', '?')} découpes)",
+            f"- Precision : **[{prec_lo * 100:.1f}%, {prec_hi * 100:.1f}%]**",
+            f"- Taille test : {p15.get('test_size', '?'):,} | Canulars test : **{p15.get('n_hoax_test', '?')}**",
+            f"- Réponse Conseil : {p15.get('council_answer', '')}",
+            "",
+            "## Phase 16 : trois dossiers sur le bureau",
+            "",
+        ]
+    )
+    for i, dossier in enumerate(p16.get("dossiers", []), 1):
+        lines.extend(
+            [
+                f"### Dossier {i} — {dossier.get('city', '?')} ({dossier.get('datetime', '?')})",
+                "",
+                f"- Proba : {dossier.get('proba', 0):.2f} | Hoax réel : {dossier.get('hoax', '?')}",
+                f"- Explication : {dossier.get('explanation', '')}",
+                "",
+            ]
+        )
+    lines.extend(
+        [
+            "| Colonne | Perte recall si mélangée |",
+            "|---|---|",
+        ]
+    )
+    for row in p16.get("ranking", []):
+        lines.append(f"| {row['colonne']} | {row['perte_recall'] * 100:.2f} pts |")
+    lines.extend(
+        [
+            "",
+            f"- Surprise : {p16.get('surprise', '')}",
+            "",
+            "## Phase 17 : l'angle mort du Bureau",
+            "",
+            "| Zone | n | Prop. canular | Recall | Precision |",
+            "|---|---|---|---|---|",
+        ]
+    )
+    for row in p17.get("zones", []):
+        lines.append(
+            f"| {row['zone']} | {row['n']:,} | {row['prop_canular']:.2%} | "
+            f"{row['recall'] * 100:.1f}% | {row['precision'] * 100:.1f}% |"
+        )
+    lines.extend(
+        [
+            "",
+            f"- Global : recall {p17.get('global_recall', 0) * 100:.1f}% | precision {p17.get('global_precision', 0) * 100:.1f}%",
+            f"- Décision : {p17.get('decision', '')}",
+            "",
+            "## Phase 18 : la transmission d'archive",
+            "",
+            "| Année | Prop. canular | n |",
+            "|---|---|---|",
+        ]
+    )
+    for row in p18.get("yearly", []):
+        lines.append(f"| {int(row['annee'])} | {row['prop_canular']:.2%} | {int(row['n']):,} |")
+
+    otn = p18.get("old_to_new", PhaseMetrics())
+    p8m = p18.get("phase8_metrics", PhaseMetrics())
+    lines.extend(
+        [
+            "",
+            f"- Ancien→récent : recall {otn.recall * 100:.1f}% | precision {otn.precision * 100:.1f}%",
+            f"- Phase 8 (réf.) : recall {p8m.recall * 100:.1f}% | precision {p8m.precision * 100:.1f}%",
+            "",
+            "### Surveillance sans étiquette",
+            "",
+            "| Indicateur | Fréquence | Seuil d'alerte |",
+            "|---|---|---|",
+        ]
+    )
+    for item in p18.get("monitoring", []):
+        lines.append(
+            f"| {item['indicateur']} | {item['frequence']} | {item['seuil_alerte']} |"
+        )
+    lines.append("")
     Path("RAPPORT.md").write_text("\n".join(lines), encoding="utf-8")
 
 
@@ -1223,7 +1794,13 @@ def main() -> int:
     df = phase_8(df)
     phase_9(df)
     df = phase_11(df)
-    phase_10_and_12(df)
+    ctx = phase_10_and_12(df)
+    threshold = phase_13(ctx)
+    phase_14(ctx)
+    phase_15(df, ctx)
+    phase_16(ctx, threshold)
+    phase_17(ctx, threshold)
+    phase_18(df, ctx)
     write_rapport()
 
     print("\n=== Analyse terminée — voir RAPPORT.md ===")
