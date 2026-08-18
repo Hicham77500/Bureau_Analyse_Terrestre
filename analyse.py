@@ -326,6 +326,328 @@ def phase_3(df: pd.DataFrame) -> pd.DataFrame:
         "limitation": limitation,
     }
     return out
+
+
+def _event_key(df: pd.DataFrame) -> pd.Series:
+    return (
+        df["datetime"].astype(str)
+        + "|"
+        + df["city"].fillna("").astype(str).str.lower().str.strip()
+        + "|"
+        + df["shape"].fillna("").astype(str).str.lower().str.strip()
+        + "|"
+        + df["latitude"].round(4).astype(str)
+        + "|"
+        + df["longitude"].round(4).astype(str)
+    )
+
+
+def _prepare_features(
+    X: pd.DataFrame,
+    feature_cols: list[str],
+    *,
+    text_cols: list[str] | None = None,
+) -> pd.DataFrame:
+    out = X[feature_cols].copy()
+    for col in out.columns:
+        if pd.api.types.is_datetime64_any_dtype(out[col]):
+            out[col] = out[col].astype("int64")
+    for col in text_cols or []:
+        if col in out.columns:
+            out[col] = out[col].fillna("").astype(str)
+    return out
+
+
+def evaluate_model(
+    X_train: pd.DataFrame,
+    y_train: pd.Series,
+    X_test: pd.DataFrame,
+    y_test: pd.Series,
+    feature_cols: list[str],
+    *,
+    text_cols: list[str] | None = None,
+) -> PhaseMetrics:
+    """Entraîne un RandomForest et retourne recall / precision."""
+    text_cols = text_cols or []
+
+    X_tr = _prepare_features(X_train, feature_cols, text_cols=text_cols)
+    X_te = _prepare_features(X_test, feature_cols, text_cols=text_cols)
+
+    numeric = [
+        c
+        for c in feature_cols
+        if c in X_tr.columns
+        and c not in text_cols
+        and pd.api.types.is_numeric_dtype(X_tr[c])
+    ]
+    categorical = [
+        c
+        for c in feature_cols
+        if c in X_tr.columns
+        and c not in text_cols
+        and c not in numeric
+    ]
+
+    transformers = []
+    if numeric:
+        transformers.append(
+            (
+                "num",
+                Pipeline(
+                    steps=[
+                        ("imputer", SimpleImputer(strategy="median")),
+                        ("scaler", StandardScaler()),
+                    ]
+                ),
+                numeric,
+            )
+        )
+    if categorical:
+        transformers.append(
+            (
+                "cat",
+                Pipeline(
+                    steps=[
+                        ("imputer", SimpleImputer(strategy="most_frequent")),
+                        (
+                            "onehot",
+                            OneHotEncoder(handle_unknown="ignore", sparse_output=False, max_categories=30),
+                        ),
+                    ]
+                ),
+                categorical,
+            )
+        )
+    for col in text_cols:
+        if col in feature_cols:
+            transformers.append(
+                (
+                    f"txt_{col}",
+                    Pipeline(
+                        steps=[
+                            (
+                                "tfidf",
+                                TfidfVectorizer(max_features=300, ngram_range=(1, 2)),
+                            ),
+                        ]
+                    ),
+                    col,
+                )
+            )
+
+    pre = ColumnTransformer(transformers=transformers, remainder="drop")
+    pipe = Pipeline(
+        steps=[
+            ("pre", pre),
+            ("clf", RandomForestClassifier(n_estimators=100, random_state=42, n_jobs=-1)),
+        ]
+    )
+
+    pipe.fit(X_tr, y_train)
+    y_pred = pipe.predict(X_te)
+
+    return PhaseMetrics(
+        recall=float(recall_score(y_test, y_pred, zero_division=0)),
+        precision=float(precision_score(y_test, y_pred, zero_division=0)),
+    )
+
+
+def default_random_split(df: pd.DataFrame, feature_cols: list[str]) -> tuple[pd.DataFrame, pd.Series, pd.DataFrame, pd.Series]:
+    from sklearn.model_selection import train_test_split
+
+    X = df[feature_cols]
+    y = df["hoax"]
+    return train_test_split(X, y, test_size=0.2, random_state=42, stratify=y)
+
+
+def phase_4_eval(
+    df: pd.DataFrame,
+    feature_cols: list[str],
+    label: str = "Phase 4",
+    *,
+    text_cols: list[str] | None = None,
+) -> PhaseMetrics:
+    X_train, X_test, y_train, y_test = default_random_split(df, feature_cols)
+    metrics = evaluate_model(
+        X_train,
+        y_train,
+        X_test,
+        y_test,
+        feature_cols,
+        text_cols=text_cols,
+    )
+    print(f"\n--- {label} ---")
+    print(f"Recall (canulars attrapés / 100) : {metrics.recall * 100:.1f}")
+    print(f"Precision (vrais canulars / 100 alertes) : {metrics.precision * 100:.1f}")
+    return metrics
+
+
+def phase_4(df: pd.DataFrame) -> PhaseMetrics:
+    """Phase 4 : premier modèle."""
+    print("\n=== Phase 4 : le premier verdict ===")
+    feature_cols = [
+        "city",
+        "state",
+        "country",
+        "shape",
+        "duration_seconds",
+        "duration_hours_min",
+        "comments",
+        "date_posted",
+        "latitude",
+        "longitude",
+    ]
+    metrics = phase_4_eval(
+        df,
+        feature_cols,
+        "Premier verdict (split aléatoire)",
+        text_cols=["comments"],
+    )
+    REPORT.phase4 = metrics
+    return metrics
+
+
+def phase_5(df: pd.DataFrame) -> PhaseMetrics:
+    """Phase 5 : audit de fuite de données."""
+    print("\n=== Phase 5 : le Conseil ne vous croit pas ===")
+
+    leakage_table = [
+        {
+            "colonne": "datetime",
+            "auteur": "témoin",
+            "quand": "observation",
+            "connaît_canular": "non",
+            "retirer": "non",
+        },
+        {
+            "colonne": "city / state / country",
+            "auteur": "témoin",
+            "quand": "observation",
+            "connaît_canular": "non",
+            "retirer": "non",
+        },
+        {
+            "colonne": "shape",
+            "auteur": "témoin",
+            "quand": "observation",
+            "connaît_canular": "non",
+            "retirer": "non",
+        },
+        {
+            "colonne": "duration_seconds / duration_hours_min",
+            "auteur": "témoin",
+            "quand": "observation",
+            "connaît_canular": "non",
+            "retirer": "non",
+        },
+        {
+            "colonne": "comments",
+            "auteur": "témoin (+ modération)",
+            "quand": "soumission / relecture",
+            "connaît_canular": "oui (mot-clé explicite)",
+            "retirer": "oui",
+        },
+        {
+            "colonne": "date_posted",
+            "auteur": "plateforme",
+            "quand": "publication",
+            "connaît_canular": "oui (corrélation temporelle)",
+            "retirer": "oui",
+        },
+        {
+            "colonne": "latitude / longitude",
+            "auteur": "géocodeur",
+            "quand": "post-traitement",
+            "connaît_canular": "non directement",
+            "retirer": "non",
+        },
+    ]
+
+    print("Audit des colonnes :")
+    for row in leakage_table:
+        print(
+            f"  {row['colonne']:30} | auteur={row['auteur']:20} | "
+            f"quand={row['quand']:15} | sait si canular={row['connaît_canular']} | "
+            f"retirer={row['retirer']}"
+        )
+
+    safe_cols = [
+        "city",
+        "state",
+        "country",
+        "shape",
+        "duration_seconds",
+        "duration_hours_min",
+        "latitude",
+        "longitude",
+    ]
+    before = REPORT.phase4
+    after = phase_4_eval(df, safe_cols, "Après retrait des colonnes fuites")
+
+    print("\nComparaison avant / après retrait des fuites :")
+    print(f"  Recall   : {before.recall * 100:.1f} -> {after.recall * 100:.1f}")
+    print(f"  Precision: {before.precision * 100:.1f} -> {after.precision * 100:.1f}")
+    print(
+        "Les premiers chiffres étaient invalides car le modèle lisait directement "
+        "la réponse dans `comments` (mots-clés de la règle) et dans `date_posted`."
+    )
+
+    REPORT.phase5 = {
+        "table": leakage_table,
+        "before": before,
+        "after": after,
+        "explanation": (
+            "Le recall/precision initiaux étaient artificiellement élevés : "
+            "la cible hoax est définie par des mots-clés présents dans `comments`, "
+            "donc le modèle trichait en mémorisant le texte."
+        ),
+    }
+    return after
+
+
+def phase_6(df: pd.DataFrame) -> None:
+    """Phase 6 : baseline stagiaire (toujours « pas canular »)."""
+    print("\n=== Phase 6 : le modèle le plus bête du Bureau ===")
+    safe_cols = [
+        "city",
+        "state",
+        "country",
+        "shape",
+        "duration_seconds",
+        "duration_hours_min",
+        "latitude",
+        "longitude",
+    ]
+    _, _, _, y_test = default_random_split(df, safe_cols)
+    real = phase_4_eval(df, safe_cols, "Modèle réel (rappel)")
+
+    baseline_pred = np.zeros_like(y_test)
+    baseline_recall = float(recall_score(y_test, baseline_pred, zero_division=0))
+    baseline_precision = float(precision_score(y_test, baseline_pred, zero_division=0))
+    baseline_accuracy = float((baseline_pred == y_test).mean())
+
+    print("\nBaseline stagiaire (prédit toujours « pas canular ») :")
+    print(f"  Accuracy : {baseline_accuracy * 100:.1f}%")
+    print(f"  Recall   : {baseline_recall * 100:.1f}")
+    print(f"  Precision: {baseline_precision * 100:.1f}")
+    print(
+        "Métrique retenue pour prouver l'intérêt du vrai modèle : le **recall** "
+        f"({real.recall * 100:.1f} vs {baseline_recall * 100:.1f})."
+    )
+    print(
+        "L'accuracy du stagiaire ne prouve rien : avec ~2% de canulars, prédire "
+        "toujours « pas canular » donne déjà ~98% de bonnes réponses."
+    )
+
+    REPORT.phase6 = {
+        "baseline_accuracy": baseline_accuracy,
+        "baseline_recall": baseline_recall,
+        "baseline_precision": baseline_precision,
+        "model_recall": real.recall,
+        "model_precision": real.precision,
+        "metric": "recall",
+    }
+
 def main() -> int:
     print("Bureau d'Analyse Terrestre — démarrage")
     data_path = download_data()
@@ -333,7 +655,10 @@ def main() -> int:
     df_raw, _ = phase_1(data_path)
     df = phase_2(df_raw)
     df = phase_3(df)
-    print("\n=== Phases 1–3 terminées ===")
+    phase_4(df)
+    phase_5(df)
+    phase_6(df)
+    print("\n=== Phases 1–6 terminées ===")
     return 0
 
 
