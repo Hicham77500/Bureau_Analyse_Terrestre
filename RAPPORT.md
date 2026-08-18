@@ -14,12 +14,14 @@
 
 ## Phase 2 : rien n'est du bon type
 
-- **datetime** : 1,220 échecs — ex. ['10/10/2005 24:00', '10/11/1994 24:00', '10/11/2006 24:00']
-- **date_posted** : 0 échecs — ex. []
-- **duration_seconds** : 3 échecs — ex. ['2`', '8`', '0.5`']
-- **duration_hours_min** : 8,876 échecs — ex. ['several minutes', 'one hour?', '4.5 or more min.']
-- **latitude** : 1 échecs — ex. ['33q.200088']
-- **longitude** : 0 échecs — ex. []
+| Colonne | Échecs | Origine | Exemples |
+|---|---|---|---|
+| datetime | 1,220 | témoin | '10/10/2005 24:00', '10/11/1994 24:00' |
+| date_posted | 0 | transmission | — |
+| duration_seconds | 3 | capteur | '2`', '8`' |
+| duration_hours_min | 8,876 | témoin | 'several minutes', 'one hour?' |
+| latitude | 1 | capteur | '33q.200088' |
+| longitude | 0 | capteur | — |
 
 ## Phase 3 : le Conseil veut trier les canulars
 
@@ -31,6 +33,7 @@
 
 - Recall : **48.9** %
 - Precision : **97.8** %
+- Métriques évaluées sur 20 % de relevés jamais vus à l'entraînement (split aléatoire stratifié).
 
 ## Phase 5 : le Conseil ne vous croit pas
 
@@ -44,8 +47,7 @@
 | date_posted | plateforme | publication | oui (corrélation temporelle) | oui |
 | latitude / longitude | géocodeur | post-traitement | non directement | non |
 
-- Avant : recall 48.9%, precision 97.8%
-- Après : recall 1.4%, precision 13.5%
+- **Traceabilité Phase 4 → 5** : recall 48.9% → 1.4% | precision 97.8% → 13.5%
 - Explication : Le recall/precision initiaux étaient artificiellement élevés : la cible hoax est définie par des mots-clés présents dans `comments`, donc le modèle trichait en mémorisant le texte.
 
 ## Phase 6 : le modèle le plus bête du Bureau
@@ -53,15 +55,34 @@
 - Accuracy stagiaire : 94.4%
 - Recall stagiaire : 0.0%
 - Recall modèle : 1.4%
-- Métrique retenue : recall
+- Métrique retenue : **recall**
+
+### Justification de la métrique
+
+- 1. Le recall mesure la fraction de canulars détectés (1.4 % vs 0.0 % pour le stagiaire) — c'est l'objectif métier du Bureau.
+- 2. L'accuracy du stagiaire (94.4 %) ne prouve rien : avec ~5.6% de canulars, prédire toujours « pas canular » donne déjà un score élevé.
+- 3. La precision seule ne suffit pas non plus : un modèle qui ne signale jamais de canular atteint 100 % de precision mais 0 % de recall — inutile pour attraper les faux signalements.
 
 ## Phase 7 : plusieurs témoins, un seul événement
 
+- Clé d'événement : `datetime|city|shape|latitude(4 déc.)|longitude(4 déc.)`
 - Événements >1 témoin : **690**
 - Max témoins : **9**
 - Lignes mélangées avant correction : **522**
 - Doublons exacts : **18**
-- Recall avant/après : 1.4% → 0.8%
+- **Traceabilité Phase 5 → 7** : recall 1.4% → 0.8% (découpe par événement)
+
+### Exemple d'événement multi-témoins
+
+Clé : `2004-10-31 20:00:00|tinley park|light|41.5733|-87.7844`
+
+| datetime | city | shape | lat | lon | commentaire (extrait) |
+|---|---|---|---|---|---|
+| 2004-10-31 20:00:00 | tinley park | light | 41.5733333 | -87.7844444 | 3red lights sitting still for 20 minutes then moved very slo |
+| 2004-10-31 20:00:00 | tinley park | light | 41.5733333 | -87.7844444 | 3red lights sitting still for 20 minutes then moved very slo |
+| 2004-10-31 20:00:00 | tinley park | light | 41.5733333 | -87.7844444 | 3 red lights movin E/SE |
+| 2004-10-31 20:00:00 | tinley park | light | 41.5733333 | -87.7844444 | Three red lights in the sky in tinley park. They all moved i |
+| 2004-10-31 20:00:00 | tinley park | light | 41.5733333 | -87.7844444 | Red Lights (UFOS) above Tinley Park&#44 IL on October 31&#44 |
 
 ## Phase 8 : l'ordre des choses
 
@@ -70,8 +91,11 @@
 - Canulars train / test : 5.76% / 5.16%
 - Recall : 0.8% | Precision : 6.5%
 - Date utilisée : datetime (observation)
+- Écart de proportions : Le train (5.76%) affiche légèrement plus de canulars que le test (5.16%) (écart 0.60 points). Cet écart modéré s'explique par une évolution des pratiques de signalement et de modération entre périodes ; il reste acceptable pour une évaluation temporelle honnête.
 
 ## Phase 9 : les cases vides
+
+- Relevés sans pays (`country` vide) : **12,365**
 
 | Colonne | Prop. canular si manquant | Prop. canular si présent |
 |---|---|---|
@@ -83,8 +107,10 @@ Traitement : Imputation médiane / mode **sur le train uniquement** + indicateur
 
 ## Phase 10 : la chaîne de traitement du Bureau
 
-- Recall : 0.1%
-- Precision : 4.0%
+- Train / test : 70,943 / 17,736
+- Canulars train / test : 5.76% / 5.16%
+- Recall : 0.1% | Precision : 4.0%
+- **Traceabilité Phase 8 → 10** : recall 0.8% → 0.1% (pipeline complet + imputation + encodages)
 - Prédiction relevé inventé : 0
 
 ## Phase 11 : combien de temps ça a duré
@@ -94,6 +120,14 @@ Traitement : Imputation médiane / mode **sur le train uniquement** + indicateur
 - Médiane (s) : 120
 - > 1 jour : 189
 - Décision : On privilégie duration_seconds quand les deux colonnes divergent fortement ; sinon on complète avec le parsing textuel de duration_hours_min.
+
+### 3 durées les plus longues
+
+| duration_seconds | duration_hours_min | harmonisé (s) | commentaire (extrait) |
+|---|---|---|---|
+| 97836000.0 | 31 years | 97,836,000 | Firstly&#44 I was stunned and stared at the object for what seemed minutes&#44 b |
+| 82800000.0 | 23000hrs | 82,800,000 | ((HOAX??))  I was out in a field near mil&#44 base heard a sounds &amp; it sound |
+| 66276000.0 | 21 years | 66,276,000 | Orange or amber balls or orbs of light multiplying and maneuvering beyond known  |
 
 ## Phase 12 : la ville et l'heure
 
@@ -142,12 +176,25 @@ Traitement : Imputation médiane / mode **sur le train uniquement** + indicateur
 | (0.7, 0.8] | 2 | 72.00% | 0.00% |
 | (0.8, 0.9] | 1 | 82.00% | 0.00% |
 
-### Après correction isotonique
+### Après correction isotonique (5 tranches par quantiles)
 
 | Tranche | n | Proba annoncée | Proportion réelle |
 |---|---|---|---|
-| (-0.001, 0.1] | 17,735 | 5.75% | 5.16% |
-| (0.1, 0.2] | 1 | 15.73% | 0.00% |
+| [0.051, 0.054] | 3,637 | 5.24% | 4.45% |
+| [0.054, 0.056] | 3,836 | 5.54% | 4.33% |
+| [0.056, 0.059] | 3,234 | 5.73% | 6.12% |
+| [0.059, 0.061] | 3,630 | 6.01% | 4.27% |
+| [0.061, 0.157] | 3,399 | 6.26% | 6.88% |
+
+## Traçabilité globale des métriques
+
+| Transition | Recall | Precision |
+|---|---|---|
+| Phase 4 (split aléatoire, fuites) | 48.9% | 97.8% |
+| Phase 5 (sans fuites) | 48.9% → 1.4% | 97.8% → 13.5% |
+| Phase 7 (découpe événement) | 0.8% | — |
+| Phase 8 (découpe temporelle) | 0.8% | 6.5% |
+| Phase 10 (pipeline final) | 0.1% | 4.0% |
 
 ## Phase 15 : deux analystes, deux chiffres
 

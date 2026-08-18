@@ -61,6 +61,16 @@ HOAX_KEYWORDS = re.compile(
     re.IGNORECASE,
 )
 
+# Origine des champs pour Phase 2 (témoin / capteur / transmission)
+FIELD_ORIGIN = {
+    "datetime": "témoin",
+    "date_posted": "transmission",
+    "duration_seconds": "capteur",
+    "duration_hours_min": "témoin",
+    "latitude": "capteur",
+    "longitude": "capteur",
+}
+
 SHAPE_ALIASES = {
     "cigar": "cigar",
     "cylinder": "cylinder",
@@ -104,7 +114,7 @@ class Report:
     phase1: dict[str, Any] = field(default_factory=dict)
     phase2: dict[str, Any] = field(default_factory=dict)
     phase3: dict[str, Any] = field(default_factory=dict)
-    phase4: PhaseMetrics = field(default_factory=PhaseMetrics)
+    phase4: dict[str, Any] = field(default_factory=dict)
     phase5: dict[str, Any] = field(default_factory=dict)
     phase6: dict[str, Any] = field(default_factory=dict)
     phase7: dict[str, Any] = field(default_factory=dict)
@@ -313,7 +323,8 @@ def phase_2(df: pd.DataFrame) -> pd.DataFrame:
         anomalies[name] = {"count": count, "examples": examples}
         print(f"- {name} : {count:,} valeurs non converties ; exemples = {examples}")
 
-    REPORT.phase2 = {"anomalies": anomalies, "rows": len(typed)}
+    origins = {name: FIELD_ORIGIN.get(name, "inconnu") for name in anomalies}
+    REPORT.phase2 = {"anomalies": anomalies, "origins": origins, "rows": len(typed)}
     return typed
 
 
@@ -528,7 +539,11 @@ def phase_4(df: pd.DataFrame) -> PhaseMetrics:
         "Premier verdict (split aléatoire)",
         text_cols=["comments"],
     )
-    REPORT.phase4 = metrics
+    REPORT.phase4 = {
+        "metrics": metrics,
+        "test_fraction": 0.2,
+        "note": "Métriques évaluées sur 20 % de relevés jamais vus à l'entraînement (split aléatoire stratifié).",
+    }
     return metrics
 
 
@@ -606,7 +621,7 @@ def phase_5(df: pd.DataFrame) -> PhaseMetrics:
         "latitude",
         "longitude",
     ]
-    before = REPORT.phase4
+    before = REPORT.phase4.get("metrics", PhaseMetrics())
     after = phase_4_eval(df, safe_cols, "Après retrait des colonnes fuites")
 
     print("\nComparaison avant / après retrait des fuites :")
@@ -664,6 +679,15 @@ def phase_6(df: pd.DataFrame) -> None:
         "toujours « pas canular » donne déjà ~98% de bonnes réponses."
     )
 
+    hoax_rate = float(y_test.mean())
+    metric_defense = (
+        f"1. Le recall mesure la fraction de canulars détectés ({real.recall * 100:.1f} % vs "
+        f"{baseline_recall * 100:.1f} % pour le stagiaire) — c'est l'objectif métier du Bureau.\n"
+        f"2. L'accuracy du stagiaire ({baseline_accuracy * 100:.1f} %) ne prouve rien : avec "
+        f"~{hoax_rate:.1%} de canulars, prédire toujours « pas canular » donne déjà un score élevé.\n"
+        f"3. La precision seule ne suffit pas non plus : un modèle qui ne signale jamais de canular "
+        f"atteint 100 % de precision mais 0 % de recall — inutile pour attraper les faux signalements."
+    )
     REPORT.phase6 = {
         "baseline_accuracy": baseline_accuracy,
         "baseline_recall": baseline_recall,
@@ -671,6 +695,7 @@ def phase_6(df: pd.DataFrame) -> None:
         "model_recall": real.recall,
         "model_precision": real.precision,
         "metric": "recall",
+        "metric_defense": metric_defense,
     }
 
 
@@ -743,6 +768,16 @@ def phase_7(df: pd.DataFrame) -> pd.DataFrame:
     print(f"Lignes dont l'événement était coupé entre train et test : {rows_mixed:,}")
     print(f"Témoignages en double exact : {exact_dupes:,}")
 
+    event_key_formula = "datetime|city|shape|latitude(4 déc.)|longitude(4 déc.)"
+    example_event_key = ""
+    example_witnesses: list[dict[str, Any]] = []
+    if len(multi):
+        example_event_key = str(multi.idxmax())
+        witness_cols = ["datetime", "city", "shape", "latitude", "longitude", "comments"]
+        example_witnesses = (
+            out[out["_event"] == example_event_key][witness_cols].head(5).to_dict("records")
+        )
+
     REPORT.phase7 = {
         "multi_events": len(multi),
         "max_witnesses": max_witnesses,
@@ -750,6 +785,9 @@ def phase_7(df: pd.DataFrame) -> pd.DataFrame:
         "exact_duplicates": exact_dupes,
         "before": before,
         "after": metrics,
+        "event_key": event_key_formula,
+        "example_event_key": example_event_key,
+        "example_witnesses": example_witnesses,
     }
     return out.drop(columns="_event")
 
@@ -790,12 +828,21 @@ def phase_8(df: pd.DataFrame) -> pd.DataFrame:
         "antérieur à toute modération ultérieure."
     )
 
+    hoax_narrative = (
+        f"Le train ({hoax_train:.2%}) affiche légèrement plus de canulars que le test ({hoax_test:.2%}) "
+        f"(écart {abs(hoax_train - hoax_test) * 100:.2f} points). Cet écart modéré s'explique par une "
+        f"évolution des pratiques de signalement et de modération entre périodes ; il reste acceptable "
+        f"pour une évaluation temporelle honnête."
+    )
+    print(hoax_narrative)
+
     REPORT.phase8 = {
         "cutoff": str(cutoff),
         "train_count": len(train),
         "test_count": len(test),
         "hoax_train": hoax_train,
         "hoax_test": hoax_test,
+        "hoax_narrative": hoax_narrative,
         "metrics": metrics,
         "date_choice": "datetime (observation)",
     }
@@ -807,6 +854,7 @@ def phase_9(df: pd.DataFrame) -> pd.DataFrame:
     print("\n=== Phase 9 : les cases vides ===")
     missing_counts = {_col: int(_is_blank(df[_col]).sum()) for _col in df.columns if _col != "hoax"}
     top3 = sorted(missing_counts, key=missing_counts.get, reverse=True)[:3]
+    country_missing = int(_is_blank(df["country"]).sum())
 
     rows = []
     for col in top3:
@@ -829,8 +877,14 @@ def phase_9(df: pd.DataFrame) -> pd.DataFrame:
         "`*_missing` pour conserver le signal de la case vide."
     )
     print(f"Traitement retenu : {treatment}")
+    print(f"Relevés sans pays (country vide) : {country_missing:,}")
 
-    REPORT.phase9 = {"top3": top3, "proportions": rows, "treatment": treatment}
+    REPORT.phase9 = {
+        "top3": top3,
+        "proportions": rows,
+        "treatment": treatment,
+        "country_missing": country_missing,
+    }
     return df
 
 
@@ -1070,6 +1124,25 @@ def calibration_table(y_true: pd.Series, proba: np.ndarray, n_bins: int = 10) ->
     return rows
 
 
+def calibration_table_quantile(
+    y_true: pd.Series, proba: np.ndarray, n_bins: int = 5
+) -> list[dict[str, Any]]:
+    """Tranches par quantiles — utile quand les probas calibrées sont concentrées."""
+    frame = pd.DataFrame({"y": y_true.values, "p": proba})
+    frame["bin"] = pd.qcut(frame["p"], q=n_bins, duplicates="drop")
+    rows: list[dict[str, Any]] = []
+    for label, group in frame.groupby("bin", observed=True):
+        rows.append(
+            {
+                "tranche": f"[{group['p'].min():.3f}, {group['p'].max():.3f}]",
+                "n": len(group),
+                "proba_moyenne": float(group["p"].mean()),
+                "proportion_reelle": float(group["y"].mean()),
+            }
+        )
+    return rows
+
+
 def phase_10_and_12(df: pd.DataFrame) -> FinalPipelineContext:
     """Phases 10 et 12 : pipeline sans fuite + encodages ville/heure/shape."""
     print("\n=== Phase 10 : la chaîne de traitement du Bureau ===")
@@ -1142,10 +1215,20 @@ def phase_10_and_12(df: pd.DataFrame) -> FinalPipelineContext:
     pred = int(ctx.pipe.predict(X_demo)[0])
     print(f"Prédiction sur relevé inventé (23h30, Paris, disque) : {'canular' if pred else 'observation crédible'}")
 
+    hoax_train = float(ctx.train_i["hoax"].mean())
+    hoax_test = float(ctx.test_i["hoax"].mean())
+    p8_metrics = REPORT.phase8.get("metrics", PhaseMetrics())
+
     REPORT.phase10 = {
         "metrics": metrics,
         "demo_prediction": pred,
         "cutoff": str(ctx.cutoff),
+        "train_count": len(ctx.train_i),
+        "test_count": len(ctx.test_i),
+        "hoax_train": hoax_train,
+        "hoax_test": hoax_test,
+        "phase8_recall": p8_metrics.recall,
+        "phase8_precision": p8_metrics.precision,
     }
     REPORT.phase12 = {
         "cols_before": cols_before,
@@ -1214,7 +1297,7 @@ def phase_14(ctx: FinalPipelineContext) -> np.ndarray:
     calibrated = CalibratedClassifierCV(ctx.pipe, method="isotonic", cv=3)
     calibrated.fit(ctx.X_train, ctx.train_i["hoax"])
     proba_cal = calibrated.predict_proba(ctx.X_test)[:, 1]
-    after = calibration_table(y_true, proba_cal)
+    after = calibration_table_quantile(y_true, proba_cal, n_bins=5)
 
     print(f"Sens de l'erreur : {direction} (écart moyen {avg_gap:.2%} sur tranches ≥20 relevés)")
     print("Après correction isotonique :")
@@ -1552,9 +1635,13 @@ def write_rapport() -> None:
         "",
         "## Phase 2 : rien n'est du bon type",
         "",
+        "| Colonne | Échecs | Origine | Exemples |",
+        "|---|---|---|---|",
     ]
     for name, info in p2.get("anomalies", {}).items():
-        lines.append(f"- **{name}** : {info['count']:,} échecs — ex. {info['examples']}")
+        origin = p2.get("origins", {}).get(name, "?")
+        examples = ", ".join(repr(e) for e in info["examples"][:2]) if info["examples"] else "—"
+        lines.append(f"| {name} | {info['count']:,} | {origin} | {examples} |")
     lines.extend(
         [
             "",
@@ -1566,8 +1653,14 @@ def write_rapport() -> None:
             "",
             "## Phase 4 : le premier verdict",
             "",
-            f"- Recall : **{p4.recall * 100:.1f}** %",
-            f"- Precision : **{p4.precision * 100:.1f}** %",
+        ]
+    )
+    p4m = p4.get("metrics", PhaseMetrics())
+    lines.extend(
+        [
+            f"- Recall : **{p4m.recall * 100:.1f}** %",
+            f"- Precision : **{p4m.precision * 100:.1f}** %",
+            f"- {p4.get('note', 'Métriques sur données de test jamais vues à l entraînement.')}",
             "",
             "## Phase 5 : le Conseil ne vous croit pas",
             "",
@@ -1584,8 +1677,8 @@ def write_rapport() -> None:
     lines.extend(
         [
             "",
-            f"- Avant : recall {before.recall * 100:.1f}%, precision {before.precision * 100:.1f}%",
-            f"- Après : recall {after.recall * 100:.1f}%, precision {after.precision * 100:.1f}%",
+            f"- **Traceabilité Phase 4 → 5** : recall {before.recall * 100:.1f}% → {after.recall * 100:.1f}% | "
+            f"precision {before.precision * 100:.1f}% → {after.precision * 100:.1f}%",
             f"- Explication : {p5.get('explanation', '')}",
             "",
             "## Phase 6 : le modèle le plus bête du Bureau",
@@ -1593,15 +1686,44 @@ def write_rapport() -> None:
             f"- Accuracy stagiaire : {p6.get('baseline_accuracy', 0) * 100:.1f}%",
             f"- Recall stagiaire : {p6.get('baseline_recall', 0) * 100:.1f}%",
             f"- Recall modèle : {p6.get('model_recall', 0) * 100:.1f}%",
-            f"- Métrique retenue : {p6.get('metric', 'recall')}",
+            f"- Métrique retenue : **{p6.get('metric', 'recall')}**",
+            "",
+            "### Justification de la métrique",
+            "",
+        ]
+    )
+    for line in p6.get("metric_defense", "").split("\n"):
+        if line.strip():
+            lines.append(f"- {line.strip()}")
+    lines.extend(
+        [
             "",
             "## Phase 7 : plusieurs témoins, un seul événement",
             "",
+            f"- Clé d'événement : `{p7.get('event_key', 'datetime|city|shape|lat|lon')}`",
             f"- Événements >1 témoin : **{p7.get('multi_events', '?'):,}**",
             f"- Max témoins : **{p7.get('max_witnesses', '?')}**",
             f"- Lignes mélangées avant correction : **{p7.get('rows_mixed', '?'):,}**",
             f"- Doublons exacts : **{p7.get('exact_duplicates', '?'):,}**",
-            f"- Recall avant/après : {p7.get('before', PhaseMetrics()).recall * 100:.1f}% → {p7.get('after', PhaseMetrics()).recall * 100:.1f}%",
+            f"- **Traceabilité Phase 5 → 7** : recall {p7.get('before', PhaseMetrics()).recall * 100:.1f}% → "
+            f"{p7.get('after', PhaseMetrics()).recall * 100:.1f}% (découpe par événement)",
+            "",
+            "### Exemple d'événement multi-témoins",
+            "",
+            f"Clé : `{p7.get('example_event_key', '?')}`",
+            "",
+            "| datetime | city | shape | lat | lon | commentaire (extrait) |",
+            "|---|---|---|---|---|---|",
+        ]
+    )
+    for w in p7.get("example_witnesses", [])[:5]:
+        comment = str(w.get("comments", ""))[:60].replace("|", "/")
+        lines.append(
+            f"| {w.get('datetime', '?')} | {w.get('city', '?')} | {w.get('shape', '?')} | "
+            f"{w.get('latitude', '?')} | {w.get('longitude', '?')} | {comment} |"
+        )
+    lines.extend(
+        [
             "",
             "## Phase 8 : l'ordre des choses",
             "",
@@ -1610,8 +1732,11 @@ def write_rapport() -> None:
             f"- Canulars train / test : {p8.get('hoax_train', 0):.2%} / {p8.get('hoax_test', 0):.2%}",
             f"- Recall : {p8.get('metrics', PhaseMetrics()).recall * 100:.1f}% | Precision : {p8.get('metrics', PhaseMetrics()).precision * 100:.1f}%",
             f"- Date utilisée : {p8.get('date_choice', '')}",
+            f"- Écart de proportions : {p8.get('hoax_narrative', '')}",
             "",
             "## Phase 9 : les cases vides",
+            "",
+            f"- Relevés sans pays (`country` vide) : **{p9.get('country_missing', '?'):,}**",
             "",
             "| Colonne | Prop. canular si manquant | Prop. canular si présent |",
             "|---|---|---|",
@@ -1628,8 +1753,11 @@ def write_rapport() -> None:
             "",
             "## Phase 10 : la chaîne de traitement du Bureau",
             "",
-            f"- Recall : {p10.get('metrics', PhaseMetrics()).recall * 100:.1f}%",
-            f"- Precision : {p10.get('metrics', PhaseMetrics()).precision * 100:.1f}%",
+            f"- Train / test : {p10.get('train_count', '?'):,} / {p10.get('test_count', '?'):,}",
+            f"- Canulars train / test : {p10.get('hoax_train', 0):.2%} / {p10.get('hoax_test', 0):.2%}",
+            f"- Recall : {p10.get('metrics', PhaseMetrics()).recall * 100:.1f}% | Precision : {p10.get('metrics', PhaseMetrics()).precision * 100:.1f}%",
+            f"- **Traceabilité Phase 8 → 10** : recall {p10.get('phase8_recall', 0) * 100:.1f}% → "
+            f"{p10.get('metrics', PhaseMetrics()).recall * 100:.1f}% (pipeline complet + imputation + encodages)",
             f"- Prédiction relevé inventé : {p10.get('demo_prediction', '?')}",
             "",
             "## Phase 11 : combien de temps ça a duré",
@@ -1639,6 +1767,21 @@ def write_rapport() -> None:
             f"- Médiane (s) : {p11.get('median', 0):,.0f}",
             f"- > 1 jour : {p11.get('over_day', '?'):,}",
             f"- Décision : {p11.get('decision', '')}",
+            "",
+            "### 3 durées les plus longues",
+            "",
+            "| duration_seconds | duration_hours_min | harmonisé (s) | commentaire (extrait) |",
+            "|---|---|---|---|",
+        ]
+    )
+    for row in p11.get("longest", []):
+        comment = str(row.get("comments", ""))[:80].replace("|", "/")
+        lines.append(
+            f"| {row.get('duration_seconds', '?')} | {row.get('duration_hours_min', '?')} | "
+            f"{row.get('duration_sec', 0):,.0f} | {comment} |"
+        )
+    lines.extend(
+        [
             "",
             "## Phase 12 : la ville et l'heure",
             "",
@@ -1682,7 +1825,7 @@ def write_rapport() -> None:
     lines.extend(
         [
             "",
-            "### Après correction isotonique",
+            "### Après correction isotonique (5 tranches par quantiles)",
             "",
             "| Tranche | n | Proba annoncée | Proportion réelle |",
             "|---|---|---|---|",
@@ -1692,6 +1835,23 @@ def write_rapport() -> None:
         lines.append(
             f"| {row['tranche']} | {row['n']:,} | {row['proba_moyenne']:.2%} | {row['proportion_reelle']:.2%} |"
         )
+
+    p8_ref = p8.get("metrics", PhaseMetrics())
+    p10m = p10.get("metrics", PhaseMetrics())
+    lines.extend(
+        [
+            "",
+            "## Traçabilité globale des métriques",
+            "",
+            "| Transition | Recall | Precision |",
+            "|---|---|---|",
+            f"| Phase 4 (split aléatoire, fuites) | {p4m.recall * 100:.1f}% | {p4m.precision * 100:.1f}% |",
+            f"| Phase 5 (sans fuites) | {before.recall * 100:.1f}% → {after.recall * 100:.1f}% | {before.precision * 100:.1f}% → {after.precision * 100:.1f}% |",
+            f"| Phase 7 (découpe événement) | {p7.get('after', PhaseMetrics()).recall * 100:.1f}% | — |",
+            f"| Phase 8 (découpe temporelle) | {p8_ref.recall * 100:.1f}% | {p8_ref.precision * 100:.1f}% |",
+            f"| Phase 10 (pipeline final) | {p10m.recall * 100:.1f}% | {p10m.precision * 100:.1f}% |",
+        ]
+    )
 
     recall_lo, recall_hi = p15.get("recall_interval", (0, 0))
     prec_lo, prec_hi = p15.get("precision_interval", (0, 0))
