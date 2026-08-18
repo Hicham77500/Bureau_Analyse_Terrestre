@@ -11,7 +11,7 @@ Analyse des relevés de la sonde Klaxo-3 (Machine Learning Avancé, Partie 1).
 python analyse.py
 ```
 
-Le script télécharge les données puis exécute les 12 phases d'analyse de bout en bout.
+Le script télécharge les données puis exécute les 18 phases d'analyse de bout en bout.
 
 ## Données
 
@@ -24,3 +24,6 @@ Le fichier CSV n'est pas versionné (~15 Mo). Il est téléchargé automatiqueme
 - `analyse.py` — script reproductible (rendu final)
 - `RAPPORT.md` — rapport lu par le Conseil, une section par phase
 - `exploration.ipynb` — notebook de travail (exploration et itérations)
+- `docs/partie1-1_reception_des_releves.pdf` — phases 1–6
+- `docs/partie1-2_le_conseil_renvoie_le_rapport.pdf` — phases 7–12
+- `docs/partie1-3_defendre_une_decision.pdf` — phases 13–18

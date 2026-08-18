@@ -83,8 +83,8 @@ Traitement : Imputation médiane / mode **sur le train uniquement** + indicateur
 
 ## Phase 10 : la chaîne de traitement du Bureau
 
-- Recall : 0.2%
-- Precision : 8.3%
+- Recall : 0.1%
+- Precision : 4.0%
 - Prédiction relevé inventé : 0
 
 ## Phase 11 : combien de temps ça a duré
@@ -103,3 +103,205 @@ Traitement : Imputation médiane / mode **sur le train uniquement** + indicateur
 - Distance 23h→0h : 0.261
 - Distance 23h→20h : 0.765
 - Formes après fusion : 27
+
+## Phase 13 : la facture du Bureau
+
+- Frontière retenue : **0.15**
+- Facture à 0.5 : **27468** crédits
+- Facture optimale : **27072** crédits
+- Écart : **396** crédits économisés
+
+| Seuil | Crédits |
+|---|---|
+| 0.01 | 33040 |
+| 0.11 | 27438 |
+| 0.21 | 27356 |
+| 0.31 | 27438 |
+| 0.41 | 27436 |
+| 0.51 | 27464 |
+| 0.61 | 27442 |
+| 0.71 | 27454 |
+| 0.81 | 27452 |
+| 0.91 | 27450 |
+
+## Phase 14 : une promesse à 80 %
+
+- Sens de l'erreur : trop confiant (écart moyen 17.66%)
+
+### Avant correction
+
+| Tranche | n | Proba annoncée | Proportion réelle |
+|---|---|---|---|
+| (-0.001, 0.1] | 14,872 | 3.87% | 4.95% |
+| (0.1, 0.2] | 2,183 | 14.04% | 5.91% |
+| (0.2, 0.3] | 493 | 24.32% | 7.51% |
+| (0.3, 0.4] | 124 | 34.74% | 6.45% |
+| (0.4, 0.5] | 41 | 43.71% | 9.76% |
+| (0.5, 0.6] | 11 | 57.14% | 0.00% |
+| (0.6, 0.7] | 9 | 63.95% | 11.11% |
+| (0.7, 0.8] | 2 | 72.00% | 0.00% |
+| (0.8, 0.9] | 1 | 82.00% | 0.00% |
+
+### Après correction isotonique
+
+| Tranche | n | Proba annoncée | Proportion réelle |
+|---|---|---|---|
+| (-0.001, 0.1] | 17,735 | 5.75% | 5.16% |
+| (0.1, 0.2] | 1 | 15.73% | 0.00% |
+
+## Phase 15 : deux analystes, deux chiffres
+
+- Recall : **[0.1%, 0.1%]** (20 découpes)
+- Precision : **[3.3%, 6.7%]**
+- Taille test : 17,736 | Canulars test : **915**
+- Réponse Conseil : 0,31 et 0,34 ne diffèrent pas de façon décisionnelle : avec seulement 915 canulars dans le test, déplacer 3 dossiers fait bouger le recall de plusieurs points — la fourchette [0.1%, 0.1%] couvre les deux chiffres.
+
+## Phase 16 : trois dossiers sur le bureau
+
+### Dossier 1 — san jose (2014-02-24 20:48:00)
+
+- Proba : 0.64 | Hoax réel : 1
+- Explication : Probabilité 0.64 : forme « light », heure 20h, pays « us », durée 30.0s — profil proche des canulars typiques du train.
+
+### Dossier 2 — phoenix (2013-02-11 23:30:00)
+
+- Proba : 0.15 | Hoax réel : 0
+- Explication : Probabilité 0.15, juste au-dessus du seuil 0.15 : ville « phoenix », forme « unknown » ambiguë, signaux contradictoires entre durée et localisation.
+
+### Dossier 3 — detroit (2012-07-07 23:30:00)
+
+- Proba : 0.00 | Hoax réel : 1
+- Explication : Canular raté (proba 0.00) : commentaire sans mot-clé explicite, forme « light » courante pour observations crédibles, heure 23h — le modèle n'a pas assez de signaux forts.
+
+| Colonne | Perte recall si mélangée |
+|---|---|
+| state | 10.27 pts |
+| duration_sec | 10.27 pts |
+| longitude | 10.27 pts |
+| city_freq | 10.27 pts |
+| hour_sin | 10.27 pts |
+| hour_cos | 10.27 pts |
+| country | 10.16 pts |
+| latitude | 10.16 pts |
+| country_missing | 10.16 pts |
+| state_missing | 10.16 pts |
+| duration_hours_min_missing | 10.16 pts |
+| shape_clean | 10.05 pts |
+
+- Surprise : « shape_clean » pèse le moins : son mélange ne fait quasi pas bouger le recall, alors que « state » est le levier principal.
+
+## Phase 17 : l'angle mort du Bureau
+
+| Zone | n | Prop. canular | Recall | Precision |
+|---|---|---|---|---|
+| Autres | 1,994 | 5.37% | 13.1% | 9.4% |
+| Canada | 580 | 4.14% | 16.7% | 9.8% |
+| Europe / Océanie | 280 | 8.57% | 4.2% | 4.8% |
+| États-Unis | 14,882 | 5.11% | 9.9% | 6.8% |
+
+- Global : recall 10.3% | precision 7.1%
+- Décision : Une seule frontière partout : les zones hors États-Unis ont trop peu de relevés pour calibrer un seuil local fiable ; on documente l'écart et on renforce la revue humaine à l'étranger.
+
+## Phase 18 : la transmission d'archive
+
+| Année | Prop. canular | n |
+|---|---|---|
+| 1906 | 0.00% | 1 |
+| 1910 | 0.00% | 2 |
+| 1914 | 100.00% | 1 |
+| 1916 | 100.00% | 1 |
+| 1920 | 100.00% | 1 |
+| 1925 | 0.00% | 1 |
+| 1929 | 0.00% | 1 |
+| 1930 | 0.00% | 2 |
+| 1931 | 0.00% | 2 |
+| 1933 | 0.00% | 1 |
+| 1934 | 0.00% | 1 |
+| 1936 | 0.00% | 3 |
+| 1937 | 0.00% | 1 |
+| 1939 | 0.00% | 3 |
+| 1941 | 0.00% | 3 |
+| 1942 | 20.00% | 5 |
+| 1943 | 10.00% | 10 |
+| 1944 | 7.69% | 13 |
+| 1945 | 0.00% | 14 |
+| 1946 | 0.00% | 9 |
+| 1947 | 0.00% | 39 |
+| 1948 | 0.00% | 9 |
+| 1949 | 0.00% | 19 |
+| 1950 | 3.33% | 30 |
+| 1951 | 4.00% | 25 |
+| 1952 | 2.00% | 50 |
+| 1953 | 2.78% | 36 |
+| 1954 | 0.00% | 56 |
+| 1955 | 5.56% | 36 |
+| 1956 | 4.17% | 48 |
+| 1957 | 1.27% | 79 |
+| 1958 | 1.92% | 52 |
+| 1959 | 3.39% | 59 |
+| 1960 | 4.23% | 71 |
+| 1961 | 1.89% | 53 |
+| 1962 | 1.28% | 78 |
+| 1963 | 1.12% | 89 |
+| 1964 | 1.94% | 103 |
+| 1965 | 2.49% | 201 |
+| 1966 | 4.17% | 216 |
+| 1967 | 3.74% | 214 |
+| 1968 | 2.12% | 236 |
+| 1969 | 3.37% | 178 |
+| 1970 | 1.83% | 164 |
+| 1971 | 2.92% | 137 |
+| 1972 | 1.57% | 191 |
+| 1973 | 4.56% | 241 |
+| 1974 | 3.05% | 295 |
+| 1975 | 2.35% | 341 |
+| 1976 | 2.31% | 303 |
+| 1977 | 3.78% | 291 |
+| 1978 | 2.70% | 370 |
+| 1979 | 2.89% | 277 |
+| 1980 | 0.74% | 269 |
+| 1981 | 2.07% | 193 |
+| 1982 | 1.96% | 204 |
+| 1983 | 2.30% | 174 |
+| 1984 | 1.99% | 201 |
+| 1985 | 2.97% | 236 |
+| 1986 | 3.74% | 214 |
+| 1987 | 4.07% | 246 |
+| 1988 | 3.80% | 263 |
+| 1989 | 3.30% | 273 |
+| 1990 | 2.78% | 288 |
+| 1991 | 3.09% | 259 |
+| 1992 | 3.97% | 277 |
+| 1993 | 4.06% | 345 |
+| 1994 | 2.37% | 464 |
+| 1995 | 4.91% | 1,384 |
+| 1996 | 5.12% | 957 |
+| 1997 | 4.41% | 1,382 |
+| 1998 | 5.01% | 1,957 |
+| 1999 | 7.38% | 3,088 |
+| 2000 | 5.07% | 3,020 |
+| 2001 | 5.51% | 3,448 |
+| 2002 | 4.66% | 3,584 |
+| 2003 | 4.35% | 4,343 |
+| 2004 | 6.48% | 4,648 |
+| 2005 | 6.11% | 4,400 |
+| 2006 | 5.82% | 4,041 |
+| 2007 | 8.32% | 4,625 |
+| 2008 | 7.26% | 5,153 |
+| 2009 | 7.32% | 4,878 |
+| 2010 | 7.09% | 4,654 |
+| 2011 | 5.35% | 5,478 |
+| 2012 | 4.70% | 7,857 |
+| 2013 | 5.24% | 7,534 |
+| 2014 | 6.54% | 2,460 |
+
+- Ancien→récent : recall 0.1% | precision 5.4%
+- Phase 8 (réf.) : recall 0.8% | precision 6.5%
+
+### Surveillance sans étiquette
+
+| Indicateur | Fréquence | Seuil d'alerte |
+|---|---|---|
+| Taux de signalements canular (part prédite hoax) | hebdomadaire | ×2 la médiane glissante sur 12 semaines |
+| Probabilité moyenne annoncée sur les nouveaux relevés | quotidienne | écart > 3σ par rapport à la baseline des 90 derniers jours |
+| Part de formes « light » / « flash » (proxy de changement de vocabulaire) | mensuelle | variation > 5 points vs moyenne historique |
