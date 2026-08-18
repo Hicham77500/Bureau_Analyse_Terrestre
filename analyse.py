@@ -648,6 +648,165 @@ def phase_6(df: pd.DataFrame) -> None:
         "metric": "recall",
     }
 
+
+def split_by_event(df: pd.DataFrame, test_fraction: float = 0.2) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Découpe train/test en gardant tous les témoins d'un événement du même côté."""
+    out = df.copy()
+    out["_event"] = _event_key(out)
+    event_stats = out.groupby("_event").agg(
+        n_witnesses=("hoax", "size"),
+        hoax=("hoax", "max"),
+    )
+    rng = np.random.default_rng(42)
+    events = event_stats.index.to_list()
+    rng.shuffle(events)
+    n_test_events = max(1, int(len(events) * test_fraction))
+    test_events = set(events[:n_test_events])
+    train = out[~out["_event"].isin(test_events)].drop(columns="_event")
+    test = out[out["_event"].isin(test_events)].drop(columns="_event")
+    return train, test
+
+
+def phase_7(df: pd.DataFrame) -> pd.DataFrame:
+    """Phase 7 : découpe par événement multi-témoins."""
+    print("\n=== Phase 7 : plusieurs témoins, un seul événement ===")
+    out = df.copy()
+    out["_event"] = _event_key(out)
+    counts = out["_event"].value_counts()
+    multi = counts[counts > 1]
+    max_witnesses = int(multi.max()) if len(multi) else 1
+
+    # Mesure du mélange avant correction : split aléatoire ligne à ligne
+    from sklearn.model_selection import train_test_split
+
+    idx_train, idx_test = train_test_split(out.index, test_size=0.2, random_state=42)
+    train_events = set(out.loc[idx_train, "_event"])
+    test_events = set(out.loc[idx_test, "_event"])
+    mixed_events = train_events & test_events
+    rows_mixed = int(out[out["_event"].isin(mixed_events)].shape[0])
+
+    safe_cols = [
+        "city",
+        "state",
+        "country",
+        "shape",
+        "duration_seconds",
+        "duration_hours_min",
+        "latitude",
+        "longitude",
+    ]
+    before = phase_4_eval(out.drop(columns="_event"), safe_cols, "Avant découpe par événement")
+
+    train_df, test_df = split_by_event(out.drop(columns="_event"))
+    metrics = evaluate_model(
+        train_df,
+        train_df["hoax"],
+        test_df,
+        test_df["hoax"],
+        safe_cols,
+    )
+    print("\n--- Après découpe par événement ---")
+    print(f"Recall : {metrics.recall * 100:.1f}")
+    print(f"Precision : {metrics.precision * 100:.1f}")
+
+    # Témoignages strictement identiques
+    dup_cols = ["datetime", "city", "state", "country", "shape", "comments", "latitude", "longitude"]
+    exact_dupes = int(out.duplicated(subset=dup_cols, keep=False).sum())
+
+    print(f"Événements avec >1 témoin : {len(multi):,}")
+    print(f"Max témoins pour un événement : {max_witnesses}")
+    print(f"Lignes dont l'événement était coupé entre train et test : {rows_mixed:,}")
+    print(f"Témoignages en double exact : {exact_dupes:,}")
+
+    REPORT.phase7 = {
+        "multi_events": len(multi),
+        "max_witnesses": max_witnesses,
+        "rows_mixed": rows_mixed,
+        "exact_duplicates": exact_dupes,
+        "before": before,
+        "after": metrics,
+    }
+    return out.drop(columns="_event")
+
+
+def temporal_split(df: pd.DataFrame, test_fraction: float = 0.2) -> tuple[pd.DataFrame, pd.DataFrame, pd.Timestamp]:
+    ordered = df.sort_values("datetime")
+    cutoff_idx = int(len(ordered) * (1 - test_fraction))
+    cutoff = ordered.iloc[cutoff_idx]["datetime"]
+    train = ordered.iloc[:cutoff_idx]
+    test = ordered.iloc[cutoff_idx:]
+    return train, test, cutoff
+
+
+def phase_8(df: pd.DataFrame) -> pd.DataFrame:
+    """Phase 8 : découpe temporelle stricte."""
+    print("\n=== Phase 8 : l'ordre des choses ===")
+    train, test, cutoff = temporal_split(df)
+    hoax_train = float(train["hoax"].mean())
+    hoax_test = float(test["hoax"].mean())
+
+    safe_cols = [
+        "city",
+        "state",
+        "country",
+        "shape",
+        "duration_seconds",
+        "duration_hours_min",
+        "latitude",
+        "longitude",
+    ]
+    metrics = evaluate_model(train, train["hoax"], test, test["hoax"], safe_cols)
+    print(f"Date de coupure : {cutoff}")
+    print(f"Train : {len(train):,} lignes | canulars {hoax_train:.2%}")
+    print(f"Test  : {len(test):,} lignes | canulars {hoax_test:.2%}")
+    print(f"Recall : {metrics.recall * 100:.1f} | Precision : {metrics.precision * 100:.1f}")
+    print(
+        "Date retenue : datetime d'observation — seule horodatage causalement "
+        "antérieur à toute modération ultérieure."
+    )
+
+    REPORT.phase8 = {
+        "cutoff": str(cutoff),
+        "train_count": len(train),
+        "test_count": len(test),
+        "hoax_train": hoax_train,
+        "hoax_test": hoax_test,
+        "metrics": metrics,
+        "date_choice": "datetime (observation)",
+    }
+    return df
+
+
+def phase_9(df: pd.DataFrame) -> pd.DataFrame:
+    """Phase 9 : valeurs manquantes."""
+    print("\n=== Phase 9 : les cases vides ===")
+    missing_counts = {_col: int(_is_blank(df[_col]).sum()) for _col in df.columns if _col != "hoax"}
+    top3 = sorted(missing_counts, key=missing_counts.get, reverse=True)[:3]
+
+    rows = []
+    for col in top3:
+        mask_missing = _is_blank(df[col])
+        hoax_missing = float(df.loc[mask_missing, "hoax"].mean()) if mask_missing.any() else 0.0
+        hoax_present = float(df.loc[~mask_missing, "hoax"].mean()) if (~mask_missing).any() else 0.0
+        rows.append(
+            {
+                "colonne": col,
+                "prop_canular_si_manquant": hoax_missing,
+                "prop_canular_si_present": hoax_present,
+            }
+        )
+        print(
+            f"{col}: manquant={hoax_missing:.2%} | présent={hoax_present:.2%}"
+        )
+
+    treatment = (
+        "Imputation médiane / mode **sur le train uniquement** + indicateur binaire "
+        "`*_missing` pour conserver le signal de la case vide."
+    )
+    print(f"Traitement retenu : {treatment}")
+
+    REPORT.phase9 = {"top3": top3, "proportions": rows, "treatment": treatment}
+    return df
 def main() -> int:
     print("Bureau d'Analyse Terrestre — démarrage")
     data_path = download_data()
@@ -658,7 +817,10 @@ def main() -> int:
     phase_4(df)
     phase_5(df)
     phase_6(df)
-    print("\n=== Phases 1–6 terminées ===")
+    df = phase_7(df)
+    df = phase_8(df)
+    phase_9(df)
+    print("\n=== Phases 1–9 terminées ===")
     return 0
 
 
