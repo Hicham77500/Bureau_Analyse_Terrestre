@@ -807,6 +807,408 @@ def phase_9(df: pd.DataFrame) -> pd.DataFrame:
 
     REPORT.phase9 = {"top3": top3, "proportions": rows, "treatment": treatment}
     return df
+
+
+def harmonize_duration(df: pd.DataFrame) -> pd.DataFrame:
+    out = df.copy()
+    sec = pd.to_numeric(out["duration_seconds"], errors="coerce")
+    parsed = out["duration_hours_min"].apply(parse_duration_hours)
+    out["duration_sec"] = sec
+    out.loc[out["duration_sec"].isna(), "duration_sec"] = parsed
+
+    both = sec.notna() & parsed.notna()
+    rel_diff = (sec[both] - parsed[both]).abs() / parsed[both].clip(lower=1)
+    contradictory = int((rel_diff > 0.5).sum())
+    out.loc[both & (rel_diff > 0.5), "duration_sec"] = sec[both & (rel_diff > 0.5)]
+
+    return out
+
+
+def phase_11(df: pd.DataFrame) -> pd.DataFrame:
+    """Phase 11 : harmonisation des durées."""
+    print("\n=== Phase 11 : combien de temps ça a duré ===")
+    out = harmonize_duration(df)
+    unusable = int(out["duration_sec"].isna().sum())
+    sec = pd.to_numeric(out["duration_seconds"], errors="coerce")
+    parsed = out["duration_hours_min"].apply(parse_duration_hours)
+    both = sec.notna() & parsed.notna()
+    rel_diff = (sec[both] - parsed[both]).abs() / parsed[both].clip(lower=1)
+    contradictory = int((rel_diff > 0.5).sum())
+    median = float(out["duration_sec"].median())
+    over_day = int((out["duration_sec"] > 86400).sum())
+
+    longest = out.nlargest(3, "duration_sec")[["duration_seconds", "duration_hours_min", "duration_sec", "comments"]]
+    print(f"Durées inutilisables après traitement : {unusable:,}")
+    print(f"Colonnes contradictoires (>50% écart) : {contradictory:,}")
+    print(f"Médiane (secondes) : {median:,.0f}")
+    print(f"Observations > 1 jour : {over_day:,}")
+    print("3 durées les plus longues :")
+    for _, row in longest.iterrows():
+        print(
+            f"  sec={row['duration_seconds']} | texte={row['duration_hours_min']} | "
+            f"harmonisé={row['duration_sec']:.0f}s | commentaire={str(row['comments'])[:80]}"
+        )
+    decision = (
+        "On privilégie duration_seconds quand les deux colonnes divergent fortement ; "
+        "sinon on complète avec le parsing textuel de duration_hours_min."
+    )
+    print(f"Décision : {decision}")
+
+    REPORT.phase11 = {
+        "unusable": unusable,
+        "contradictory": contradictory,
+        "median": median,
+        "over_day": over_day,
+        "longest": longest.to_dict("records"),
+        "decision": decision,
+    }
+    return out
+
+
+def normalize_shape(value: Any) -> str:
+    if value is None or (isinstance(value, float) and np.isnan(value)):
+        return "unknown"
+    key = str(value).strip().lower()
+    return SHAPE_ALIASES.get(key, key if key else "unknown")
+
+
+def cyclical_hour_encoding(hours: pd.Series) -> tuple[np.ndarray, np.ndarray]:
+    angle = 2 * np.pi * hours / 24
+    return np.sin(angle), np.cos(angle)
+
+
+def city_frequency_encoding(cities: pd.Series, vocab: dict[str, float]) -> pd.Series:
+    cleaned = cities.fillna("").astype(str).str.lower().str.strip()
+    return cleaned.map(vocab).fillna(0.0)
+
+
+def build_feature_frame(df: pd.DataFrame, stats: dict[str, Any] | None = None, *, fit: bool = False) -> tuple[pd.DataFrame, dict[str, Any]]:
+    if stats is None:
+        stats = {}
+
+    out = df.copy()
+    out["shape_clean"] = out["shape"].map(normalize_shape)
+    out["hour"] = out["datetime"].dt.hour
+    out["city_clean"] = out["city"].fillna("").astype(str).str.lower().str.strip()
+
+    if fit:
+        city_freq = out["city_clean"].value_counts(normalize=True).to_dict()
+        stats["city_freq"] = city_freq
+    city_freq = stats["city_freq"]
+    out["city_freq"] = city_frequency_encoding(out["city_clean"], city_freq)
+
+    sin_h, cos_h = cyclical_hour_encoding(out["hour"].fillna(0))
+    out["hour_sin"] = sin_h
+    out["hour_cos"] = cos_h
+
+    feature_cols = [
+        "state",
+        "country",
+        "shape_clean",
+        "duration_sec",
+        "latitude",
+        "longitude",
+        "city_freq",
+        "hour_sin",
+        "hour_cos",
+    ]
+    return out[feature_cols], stats
+
+
+def add_missing_indicators(train: pd.DataFrame, test: pd.DataFrame, cols: list[str]) -> tuple[pd.DataFrame, pd.DataFrame]:
+    tr = train.copy()
+    te = test.copy()
+    for col in cols:
+        tr[f"{col}_missing"] = _is_blank(tr[col]).astype(int)
+        te[f"{col}_missing"] = _is_blank(te[col]).astype(int)
+    return tr, te
+
+
+def phase_10_and_12(df: pd.DataFrame) -> None:
+    """Phases 10 et 12 : pipeline sans fuite + encodages ville/heure/shape."""
+    print("\n=== Phase 10 : la chaîne de traitement du Bureau ===")
+    print("\n=== Phase 12 : la ville et l'heure ===")
+
+    work = harmonize_duration(df)
+    train, test, cutoff = temporal_split(work)
+
+    cols_before = len(
+        [
+            "city",
+            "state",
+            "country",
+            "shape",
+            "duration_seconds",
+            "duration_hours_min",
+            "latitude",
+            "longitude",
+        ]
+    )
+
+    missing_counts = {_col: int(_is_blank(work[_col]).sum()) for _col in work.columns if _col != "hoax"}
+    top_missing = sorted(missing_counts, key=missing_counts.get, reverse=True)[:3]
+    train_i, test_i = add_missing_indicators(train, test, [c for c in top_missing if c in train.columns])
+
+    X_train, stats = build_feature_frame(train_i, fit=True)
+    X_test, _ = build_feature_frame(test_i, stats=stats, fit=False)
+
+    for col in top_missing:
+        if col in train_i.columns:
+            miss = f"{col}_missing"
+            X_train[miss] = train_i[miss].values
+            X_test[miss] = test_i[miss].values
+
+    cols_after = X_train.shape[1]
+
+    feature_cols = list(X_train.columns)
+    metrics = evaluate_model(
+        X_train,
+        train_i["hoax"],
+        X_test,
+        test_i["hoax"],
+        feature_cols,
+    )
+
+    print(f"Colonnes avant encodage compact : {cols_before}")
+    print(f"Colonnes après encodage compact : {cols_after}")
+    print(f"Recall : {metrics.recall * 100:.1f} | Precision : {metrics.precision * 100:.1f}")
+
+    # Distances encodage cyclique
+    h23, h0, h20 = 23, 0, 20
+    def enc_dist(a: int, b: int) -> float:
+        sa, ca = cyclical_hour_encoding(pd.Series([a]))
+        sb, cb = cyclical_hour_encoding(pd.Series([b]))
+        return float(math.sqrt((sa[0] - sb[0]) ** 2 + (ca[0] - cb[0]) ** 2))
+
+    dist_23_0 = enc_dist(h23, h0)
+    dist_23_20 = enc_dist(h23, h20)
+
+    city_counts = work["city"].fillna("").astype(str).str.lower().str.strip().value_counts()
+    cities_once = int((city_counts == 1).sum())
+    shape_count = work["shape"].map(normalize_shape).nunique()
+
+    city_rule = (
+        "Chaque ville est remplacée par sa fréquence relative apprise sur le train "
+        "(villes rares → score bas, sans one-hot)."
+    )
+
+    print(f"Règle ville : {city_rule}")
+    print(f"Villes n'apparaissant qu'une fois : {cities_once:,}")
+    print(f"Distance encodage 23h-0h : {dist_23_0:.3f}")
+    print(f"Distance encodage 23h-20h : {dist_23_20:.3f}")
+    print(f"Formes distinctes après fusion : {shape_count}")
+
+    # Prédiction sur une ligne inventée
+    demo = pd.DataFrame(
+        [
+            {
+                "datetime": pd.Timestamp("2010-06-15 23:30:00"),
+                "city": "paris",
+                "state": "",
+                "country": "fr",
+                "shape": "disk",
+                "duration_seconds": np.nan,
+                "duration_hours_min": "5 minutes",
+                "comments": "Lumière stationnaire",
+                "date_posted": pd.Timestamp("2010-07-01"),
+                "latitude": 48.85,
+                "longitude": 2.35,
+                "hoax": 0,
+            }
+        ]
+    )
+    demo = harmonize_duration(demo)
+    X_demo, _ = build_feature_frame(demo, stats=stats, fit=False)
+    for col in top_missing:
+        if col in demo.columns:
+            X_demo[f"{col}_missing"] = _is_blank(demo[col]).astype(int).values
+
+    pipe = Pipeline(
+        steps=[
+            (
+                "pre",
+                ColumnTransformer(
+                    transformers=[
+                        (
+                            "num",
+                            Pipeline(
+                                [
+                                    ("imp", SimpleImputer(strategy="median")),
+                                    ("sc", StandardScaler()),
+                                ]
+                            ),
+                            [c for c in X_train.columns if pd.api.types.is_numeric_dtype(X_train[c])],
+                        ),
+                        (
+                            "cat",
+                            Pipeline(
+                                [
+                                    ("imp", SimpleImputer(strategy="most_frequent")),
+                                    ("oh", OneHotEncoder(handle_unknown="ignore", sparse_output=False)),
+                                ]
+                            ),
+                            [c for c in X_train.columns if not pd.api.types.is_numeric_dtype(X_train[c])],
+                        ),
+                    ]
+                ),
+            ),
+            ("clf", RandomForestClassifier(n_estimators=100, random_state=42, n_jobs=-1)),
+        ]
+    )
+    pipe.fit(X_train, train_i["hoax"])
+    pred = int(pipe.predict(X_demo)[0])
+    print(f"Prédiction sur relevé inventé (23h30, Paris, disque) : {'canular' if pred else 'observation crédible'}")
+
+    REPORT.phase10 = {
+        "metrics": metrics,
+        "demo_prediction": pred,
+        "cutoff": str(cutoff),
+    }
+    REPORT.phase12 = {
+        "cols_before": cols_before,
+        "cols_after": cols_after,
+        "city_rule": city_rule,
+        "cities_once": cities_once,
+        "dist_23_0": dist_23_0,
+        "dist_23_20": dist_23_20,
+        "shape_count": shape_count,
+    }
+
+
+def write_rapport() -> None:
+    """Met à jour RAPPORT.md avec les chiffres calculés."""
+    p1 = REPORT.phase1
+    p2 = REPORT.phase2
+    p3 = REPORT.phase3
+    p4 = REPORT.phase4
+    p5 = REPORT.phase5
+    p6 = REPORT.phase6
+    p7 = REPORT.phase7
+    p8 = REPORT.phase8
+    p9 = REPORT.phase9
+    p10 = REPORT.phase10
+    p11 = REPORT.phase11
+    p12 = REPORT.phase12
+
+    lines = [
+        "# Rapport — Bureau d'Analyse Terrestre",
+        "",
+        "**Auteur :** Hicham Guendouz",
+        "",
+        "---",
+        "",
+        "## Phase 1 : ouvrir la caisse",
+        "",
+        f"- Lignes totales : **{p1.get('total_lines', '?'):,}**",
+        f"- Lignes chargées : **{p1.get('loaded', '?'):,}**",
+        f"- Lignes mises de côté : **{p1.get('set_aside', '?'):,}**",
+        f"- Problème : {p1.get('reason', '')}",
+        f"- Exemple : `{p1.get('example', '')}`",
+        "",
+        "## Phase 2 : rien n'est du bon type",
+        "",
+    ]
+    for name, info in p2.get("anomalies", {}).items():
+        lines.append(f"- **{name}** : {info['count']:,} échecs — ex. {info['examples']}")
+    lines.extend(
+        [
+            "",
+            "## Phase 3 : le Conseil veut trier les canulars",
+            "",
+            f"- Règle : {p3.get('rule', '')}",
+            f"- Canulars : **{p3.get('count', '?'):,}** ({p3.get('proportion', 0):.2%})",
+            f"- Limite : {p3.get('limitation', '')}",
+            "",
+            "## Phase 4 : le premier verdict",
+            "",
+            f"- Recall : **{p4.recall * 100:.1f}** %",
+            f"- Precision : **{p4.precision * 100:.1f}** %",
+            "",
+            "## Phase 5 : le Conseil ne vous croit pas",
+            "",
+            "| Colonne | Auteur | Quand | Sait si canular | Retirer |",
+            "|---|---|---|---|---|",
+        ]
+    )
+    for row in p5.get("table", []):
+        lines.append(
+            f"| {row['colonne']} | {row['auteur']} | {row['quand']} | {row['connaît_canular']} | {row['retirer']} |"
+        )
+    before = p5.get("before", PhaseMetrics())
+    after = p5.get("after", PhaseMetrics())
+    lines.extend(
+        [
+            "",
+            f"- Avant : recall {before.recall * 100:.1f}%, precision {before.precision * 100:.1f}%",
+            f"- Après : recall {after.recall * 100:.1f}%, precision {after.precision * 100:.1f}%",
+            f"- Explication : {p5.get('explanation', '')}",
+            "",
+            "## Phase 6 : le modèle le plus bête du Bureau",
+            "",
+            f"- Accuracy stagiaire : {p6.get('baseline_accuracy', 0) * 100:.1f}%",
+            f"- Recall stagiaire : {p6.get('baseline_recall', 0) * 100:.1f}%",
+            f"- Recall modèle : {p6.get('model_recall', 0) * 100:.1f}%",
+            f"- Métrique retenue : {p6.get('metric', 'recall')}",
+            "",
+            "## Phase 7 : plusieurs témoins, un seul événement",
+            "",
+            f"- Événements >1 témoin : **{p7.get('multi_events', '?'):,}**",
+            f"- Max témoins : **{p7.get('max_witnesses', '?')}**",
+            f"- Lignes mélangées avant correction : **{p7.get('rows_mixed', '?'):,}**",
+            f"- Doublons exacts : **{p7.get('exact_duplicates', '?'):,}**",
+            f"- Recall avant/après : {p7.get('before', PhaseMetrics()).recall * 100:.1f}% → {p7.get('after', PhaseMetrics()).recall * 100:.1f}%",
+            "",
+            "## Phase 8 : l'ordre des choses",
+            "",
+            f"- Coupure : {p8.get('cutoff', '?')}",
+            f"- Train / test : {p8.get('train_count', '?'):,} / {p8.get('test_count', '?'):,}",
+            f"- Canulars train / test : {p8.get('hoax_train', 0):.2%} / {p8.get('hoax_test', 0):.2%}",
+            f"- Recall : {p8.get('metrics', PhaseMetrics()).recall * 100:.1f}% | Precision : {p8.get('metrics', PhaseMetrics()).precision * 100:.1f}%",
+            f"- Date utilisée : {p8.get('date_choice', '')}",
+            "",
+            "## Phase 9 : les cases vides",
+            "",
+            "| Colonne | Prop. canular si manquant | Prop. canular si présent |",
+            "|---|---|---|",
+        ]
+    )
+    for row in p9.get("proportions", []):
+        lines.append(
+            f"| {row['colonne']} | {row['prop_canular_si_manquant']:.2%} | {row['prop_canular_si_present']:.2%} |"
+        )
+    lines.extend(
+        [
+            "",
+            f"Traitement : {p9.get('treatment', '')}",
+            "",
+            "## Phase 10 : la chaîne de traitement du Bureau",
+            "",
+            f"- Recall : {p10.get('metrics', PhaseMetrics()).recall * 100:.1f}%",
+            f"- Precision : {p10.get('metrics', PhaseMetrics()).precision * 100:.1f}%",
+            f"- Prédiction relevé inventé : {p10.get('demo_prediction', '?')}",
+            "",
+            "## Phase 11 : combien de temps ça a duré",
+            "",
+            f"- Inutilisables : {p11.get('unusable', '?'):,}",
+            f"- Contradictions : {p11.get('contradictory', '?'):,}",
+            f"- Médiane (s) : {p11.get('median', 0):,.0f}",
+            f"- > 1 jour : {p11.get('over_day', '?'):,}",
+            f"- Décision : {p11.get('decision', '')}",
+            "",
+            "## Phase 12 : la ville et l'heure",
+            "",
+            f"- Colonnes avant / après : {p12.get('cols_before', '?')} / {p12.get('cols_after', '?')}",
+            f"- Règle ville : {p12.get('city_rule', '')}",
+            f"- Villes uniques (1 occurrence) : {p12.get('cities_once', '?'):,}",
+            f"- Distance 23h→0h : {p12.get('dist_23_0', 0):.3f}",
+            f"- Distance 23h→20h : {p12.get('dist_23_20', 0):.3f}",
+            f"- Formes après fusion : {p12.get('shape_count', '?')}",
+            "",
+        ]
+    )
+    Path("RAPPORT.md").write_text("\n".join(lines), encoding="utf-8")
+
+
 def main() -> int:
     print("Bureau d'Analyse Terrestre — démarrage")
     data_path = download_data()
@@ -820,7 +1222,11 @@ def main() -> int:
     df = phase_7(df)
     df = phase_8(df)
     phase_9(df)
-    print("\n=== Phases 1–9 terminées ===")
+    df = phase_11(df)
+    phase_10_and_12(df)
+    write_rapport()
+
+    print("\n=== Analyse terminée — voir RAPPORT.md ===")
     return 0
 
 
