@@ -19,9 +19,28 @@ Source : [ufo-complete-geocoded-time-standardized.csv](https://raw.githubusercon
 
 Le fichier CSV n'est pas versionné (~15 Mo). Il est téléchargé automatiquement sous le nom `releves_klaxo3.csv`.
 
-## Fichiers
+## Structure du projet
 
-- `analyse.py` — script reproductible (rendu final)
+```
+Bureau_Analyse_Terrestre/
+├── analyse.py              # point d'entrée (orchestrateur)
+├── bureau/
+│   ├── config.py           # constantes, URLs, colonnes, regex
+│   ├── data.py             # téléchargement, chargement, parsing durées
+│   ├── features.py         # encodage ville/heure/shape, harmonisation durée
+│   ├── model.py            # pipelines, évaluation, calibration
+│   ├── phases.py           # les 18 phases d'analyse
+│   ├── report.py           # génération template-driven de RAPPORT.md
+│   └── types.py            # PhaseMetrics, Report, contexte pipeline
+├── RAPPORT.md              # rapport lu par le Conseil, une section par phase
+├── exploration.ipynb       # notebook de travail (exploration et itérations)
+└── docs/                   # énoncés PDF des phases
+```
+
+## Fichiers principaux
+
+- `analyse.py` — lance l'analyse complète
+- `bureau/` — modules Python (logique métier)
 - `RAPPORT.md` — rapport lu par le Conseil, une section par phase
 - `exploration.ipynb` — notebook de travail (exploration et itérations)
 - `docs/partie1-1_reception_des_releves.pdf` — phases 1–6

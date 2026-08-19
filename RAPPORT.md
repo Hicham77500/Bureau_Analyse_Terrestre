@@ -47,19 +47,19 @@
 | date_posted | plateforme | publication | oui (corrélation temporelle) | oui |
 | latitude / longitude | géocodeur | post-traitement | non directement | non |
 
-- **Traceabilité Phase 4 → 5** : recall 48.9% → 1.4% | precision 97.8% → 13.5%
+- **Traceabilité Phase 4 → 5** : recall 48.9% → 1.6% | precision 97.8% → 15.4%
 - Explication : Le recall/precision initiaux étaient artificiellement élevés : la cible hoax est définie par des mots-clés présents dans `comments`, donc le modèle trichait en mémorisant le texte.
 
 ## Phase 6 : le modèle le plus bête du Bureau
 
 - Accuracy stagiaire : 94.4%
 - Recall stagiaire : 0.0%
-- Recall modèle : 1.4%
+- Recall modèle : 1.6%
 - Métrique retenue : **recall**
 
 ### Justification de la métrique
 
-- 1. Le recall mesure la fraction de canulars détectés (1.4 % vs 0.0 % pour le stagiaire) — c'est l'objectif métier du Bureau.
+- 1. Le recall mesure la fraction de canulars détectés (1.6 % vs 0.0 % pour le stagiaire) — c'est l'objectif métier du Bureau.
 - 2. L'accuracy du stagiaire (94.4 %) ne prouve rien : avec ~5.6% de canulars, prédire toujours « pas canular » donne déjà un score élevé.
 - 3. La precision seule ne suffit pas non plus : un modèle qui ne signale jamais de canular atteint 100 % de precision mais 0 % de recall — inutile pour attraper les faux signalements.
 
@@ -70,7 +70,7 @@
 - Max témoins : **9**
 - Lignes mélangées avant correction : **522**
 - Doublons exacts : **18**
-- **Traceabilité Phase 5 → 7** : recall 1.4% → 0.8% (découpe par événement)
+- **Traceabilité Phase 5 → 7** : recall 1.6% → 0.8% (découpe par événement)
 
 ### Exemple d'événement multi-témoins
 
@@ -89,7 +89,7 @@ Clé : `2004-10-31 20:00:00|tinley park|light|41.5733|-87.7844`
 - Coupure : 2012-03-22 08:30:00
 - Train / test : 70,943 / 17,736
 - Canulars train / test : 5.76% / 5.16%
-- Recall : 0.8% | Precision : 6.5%
+- Recall : 0.8% | Precision : 6.9%
 - Date utilisée : datetime (observation)
 - Écart de proportions : Le train (5.76%) affiche légèrement plus de canulars que le test (5.16%) (écart 0.60 points). Cet écart modéré s'explique par une évolution des pratiques de signalement et de modération entre périodes ; il reste acceptable pour une évaluation temporelle honnête.
 
@@ -102,7 +102,6 @@ Clé : `2004-10-31 20:00:00|tinley park|light|41.5733|-87.7844`
 | country | 5.35% | 5.69% |
 | state | 4.82% | 5.72% |
 | duration_hours_min | 7.06% | 5.59% |
-
 Traitement : Imputation médiane / mode **sur le train uniquement** + indicateur binaire `*_missing` pour conserver le signal de la case vide.
 
 ## Phase 10 : la chaîne de traitement du Bureau
@@ -140,113 +139,112 @@ Traitement : Imputation médiane / mode **sur le train uniquement** + indicateur
 
 ## Phase 13 : la facture du Bureau
 
-- Frontière retenue : **0.15**
+- Frontière retenue : **0.18**
 - Facture à 0.5 : **27468** crédits
-- Facture optimale : **27072** crédits
-- Écart : **396** crédits économisés
+- Facture optimale : **27216** crédits
+- Écart : **252** crédits économisés
 
 | Seuil | Crédits |
 |---|---|
-| 0.01 | 33040 |
-| 0.11 | 27438 |
-| 0.21 | 27356 |
-| 0.31 | 27438 |
-| 0.41 | 27436 |
-| 0.51 | 27464 |
-| 0.61 | 27442 |
+| 0.01 | 33012 |
+| 0.11 | 27660 |
+| 0.21 | 27460 |
+| 0.31 | 27442 |
+| 0.41 | 27424 |
+| 0.51 | 27466 |
+| 0.61 | 27444 |
 | 0.71 | 27454 |
 | 0.81 | 27452 |
 | 0.91 | 27450 |
 
 ## Phase 14 : une promesse à 80 %
 
-- Sens de l'erreur : trop confiant (écart moyen 17.66%)
+- Sens de l'erreur : trop confiant (écart moyen 17.81%)
 
 ### Avant correction
 
 | Tranche | n | Proba annoncée | Proportion réelle |
 |---|---|---|---|
-| (-0.001, 0.1] | 14,872 | 3.87% | 4.95% |
-| (0.1, 0.2] | 2,183 | 14.04% | 5.91% |
-| (0.2, 0.3] | 493 | 24.32% | 7.51% |
-| (0.3, 0.4] | 124 | 34.74% | 6.45% |
-| (0.4, 0.5] | 41 | 43.71% | 9.76% |
-| (0.5, 0.6] | 11 | 57.14% | 0.00% |
-| (0.6, 0.7] | 9 | 63.95% | 11.11% |
-| (0.7, 0.8] | 2 | 72.00% | 0.00% |
-| (0.8, 0.9] | 1 | 82.00% | 0.00% |
+| (-0.001, 0.1] | 14,882 | 3.88% | 5.00% |
+| (0.1, 0.2] | 2,191 | 14.08% | 5.80% |
+| (0.2, 0.3] | 474 | 24.33% | 6.75% |
+| (0.3, 0.4] | 128 | 34.32% | 5.47% |
+| (0.4, 0.5] | 37 | 44.02% | 10.81% |
+| (0.5, 0.6] | 11 | 56.36% | 0.00% |
+| (0.6, 0.7] | 10 | 63.94% | 10.00% |
+| (0.7, 0.8] | 2 | 72.50% | 0.00% |
+| (0.8, 0.9] | 1 | 81.00% | 0.00% |
 
 ### Après correction isotonique (5 tranches par quantiles)
 
 | Tranche | n | Proba annoncée | Proportion réelle |
 |---|---|---|---|
-| [0.051, 0.054] | 3,637 | 5.24% | 4.45% |
-| [0.054, 0.056] | 3,836 | 5.54% | 4.33% |
-| [0.056, 0.059] | 3,234 | 5.73% | 6.12% |
-| [0.059, 0.061] | 3,630 | 6.01% | 4.27% |
-| [0.061, 0.157] | 3,399 | 6.26% | 6.88% |
+| [0.051, 0.054] | 3,944 | 5.28% | 4.72% |
+| [0.054, 0.057] | 3,842 | 5.55% | 4.61% |
+| [0.057, 0.059] | 3,023 | 5.76% | 5.13% |
+| [0.059, 0.061] | 4,028 | 5.98% | 5.19% |
+| [0.061, 0.157] | 2,899 | 6.31% | 6.48% |
 
 ## Traçabilité globale des métriques
 
 | Transition | Recall | Precision |
 |---|---|---|
 | Phase 4 (split aléatoire, fuites) | 48.9% | 97.8% |
-| Phase 5 (sans fuites) | 48.9% → 1.4% | 97.8% → 13.5% |
+| Phase 5 (sans fuites) | 48.9% → 1.6% | 97.8% → 15.4% |
 | Phase 7 (découpe événement) | 0.8% | — |
-| Phase 8 (découpe temporelle) | 0.8% | 6.5% |
+| Phase 8 (découpe temporelle) | 0.8% | 6.9% |
 | Phase 10 (pipeline final) | 0.1% | 4.0% |
 
 ## Phase 15 : deux analystes, deux chiffres
 
-- Recall : **[0.1%, 0.1%]** (20 découpes)
-- Precision : **[3.3%, 6.7%]**
+- Recall : **[0.1%, 0.2%]** (20 découpes)
+- Precision : **[3.6%, 6.9%]**
 - Taille test : 17,736 | Canulars test : **915**
-- Réponse Conseil : 0,31 et 0,34 ne diffèrent pas de façon décisionnelle : avec seulement 915 canulars dans le test, déplacer 3 dossiers fait bouger le recall de plusieurs points — la fourchette [0.1%, 0.1%] couvre les deux chiffres.
+- Réponse Conseil : 0,31 et 0,34 ne diffèrent pas de façon décisionnelle : avec seulement 915 canulars dans le test, déplacer 3 dossiers fait bouger le recall de plusieurs points — la fourchette [0.1%, 0.2%] couvre les deux chiffres.
 
 ## Phase 16 : trois dossiers sur le bureau
 
+| Colonne | Perte recall si mélangée |
+|---|---|
+| state | 6.78 pts |
+| duration_sec | 6.78 pts |
+| longitude | 6.78 pts |
+| city_freq | 6.78 pts |
+| hour_sin | 6.78 pts |
+| hour_cos | 6.78 pts |
+| country | 6.67 pts |
+| latitude | 6.67 pts |
+| country_missing | 6.67 pts |
+| state_missing | 6.67 pts |
+| duration_hours_min_missing | 6.67 pts |
+| shape_clean | 6.56 pts |
+- Surprise : « shape_clean » pèse le moins : son mélange ne fait quasi pas bouger le recall, alors que « state » est le levier principal.
 ### Dossier 1 — san jose (2014-02-24 20:48:00)
 
-- Proba : 0.64 | Hoax réel : 1
-- Explication : Probabilité 0.64 : forme « light », heure 20h, pays « us », durée 30.0s — profil proche des canulars typiques du train.
+- Proba : 0.65 | Hoax réel : 1
+- Explication : Probabilité 0.65 : forme « light », heure 20h, pays « us », durée 30.0s — profil proche des canulars typiques du train.
 
 ### Dossier 2 — phoenix (2013-02-11 23:30:00)
 
-- Proba : 0.15 | Hoax réel : 0
-- Explication : Probabilité 0.15, juste au-dessus du seuil 0.15 : ville « phoenix », forme « unknown » ambiguë, signaux contradictoires entre durée et localisation.
+- Proba : 0.18 | Hoax réel : 0
+- Explication : Probabilité 0.18, juste au-dessus du seuil 0.18 : ville « phoenix », forme « unknown » ambiguë, signaux contradictoires entre durée et localisation.
 
-### Dossier 3 — detroit (2012-07-07 23:30:00)
+### Dossier 3 — vestal (2013-01-08 19:50:00)
 
 - Proba : 0.00 | Hoax réel : 1
-- Explication : Canular raté (proba 0.00) : commentaire sans mot-clé explicite, forme « light » courante pour observations crédibles, heure 23h — le modèle n'a pas assez de signaux forts.
+- Explication : Canular raté (proba 0.00) : commentaire sans mot-clé explicite, forme « triangle » courante pour observations crédibles, heure 19h — le modèle n'a pas assez de signaux forts.
 
-| Colonne | Perte recall si mélangée |
-|---|---|
-| state | 10.27 pts |
-| duration_sec | 10.27 pts |
-| longitude | 10.27 pts |
-| city_freq | 10.27 pts |
-| hour_sin | 10.27 pts |
-| hour_cos | 10.27 pts |
-| country | 10.16 pts |
-| latitude | 10.16 pts |
-| country_missing | 10.16 pts |
-| state_missing | 10.16 pts |
-| duration_hours_min_missing | 10.16 pts |
-| shape_clean | 10.05 pts |
-
-- Surprise : « shape_clean » pèse le moins : son mélange ne fait quasi pas bouger le recall, alors que « state » est le levier principal.
 
 ## Phase 17 : l'angle mort du Bureau
 
 | Zone | n | Prop. canular | Recall | Precision |
 |---|---|---|---|---|
-| Autres | 1,994 | 5.37% | 13.1% | 9.4% |
-| Canada | 580 | 4.14% | 16.7% | 9.8% |
-| Europe / Océanie | 280 | 8.57% | 4.2% | 4.8% |
-| États-Unis | 14,882 | 5.11% | 9.9% | 6.8% |
+| Autres | 1,994 | 5.37% | 8.4% | 8.2% |
+| Canada | 580 | 4.14% | 4.2% | 4.2% |
+| Europe / Océanie | 280 | 8.57% | 4.2% | 6.7% |
+| États-Unis | 14,882 | 5.11% | 6.7% | 7.0% |
 
-- Global : recall 10.3% | precision 7.1%
+- Global : recall 6.8% | precision 7.1%
 - Décision : Une seule frontière partout : les zones hors États-Unis ont trop peu de relevés pour calibrer un seuil local fiable ; on documente l'écart et on renforce la revue humaine à l'étranger.
 
 ## Phase 18 : la transmission d'archive
@@ -342,8 +340,8 @@ Traitement : Imputation médiane / mode **sur le train uniquement** + indicateur
 | 2013 | 5.24% | 7,534 |
 | 2014 | 6.54% | 2,460 |
 
-- Ancien→récent : recall 0.1% | precision 5.4%
-- Phase 8 (réf.) : recall 0.8% | precision 6.5%
+- Ancien→récent : recall 0.2% | precision 7.1%
+- Phase 8 (réf.) : recall 0.8% | precision 6.9%
 
 ### Surveillance sans étiquette
 
